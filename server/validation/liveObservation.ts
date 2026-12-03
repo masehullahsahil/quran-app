@@ -43,6 +43,7 @@ import {
 import {
   persistFinalLedger,
   persistLiveLedger,
+  resolveLedgerDir,
   type ValidationDeactivationExport,
 } from "./ledgerPersistence";
 
@@ -78,26 +79,105 @@ export type ActiveValidationRun = {
 const activeRuns = new Map<string, ActiveValidationRun>();
 
 /**
+ * How long recorded events wait before the run's live ledger file is
+ * rewritten. Observation happens inside the measured live response path
+ * (the stage-timing decision instant is taken there), so a synchronous
+ * full-ledger rewrite per event would add an unmeasured, ever-growing disk
+ * write to every staff request. Instead the first event schedules one write
+ * and every event recorded before it fires rides along: one write per batch,
+ * after the response has been returned.
+ */
+export const LIVE_LEDGER_FLUSH_DELAY_MS = 250;
+
+type PendingLedgerFlush = {
+  run: ActiveValidationRun;
+  /** The env in force when the batch was scheduled (tests swap process.env). */
+  env: NodeJS.ProcessEnv;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+const pendingLedgerFlushes = new Map<string, PendingLedgerFlush>();
+let exitFlushRegistered = false;
+
+/** Writes one run's pending live ledger now. Never throws. */
+function flushLiveLedger(runId: string): boolean {
+  const pending = pendingLedgerFlushes.get(runId);
+  if (!pending) return false;
+  clearTimeout(pending.timer);
+  pendingLedgerFlushes.delete(runId);
+  try {
+    persistLiveLedger(runId, pending.run.ledger.toJSON(), pending.env);
+  } catch {
+    // persistLiveLedger never throws; defense in depth — a failed disk
+    // write must never break observation.
+  }
+  return true;
+}
+
+/**
+ * Writes every pending live ledger file now, synchronously. Called on
+ * deactivation (for that run) and on process exit; exported so staff
+ * tooling and tests can force a flush. Returns how many runs were written.
+ */
+export function flushPendingValidationLedgers(): number {
+  let flushed = 0;
+  for (const runId of Array.from(pendingLedgerFlushes.keys())) {
+    if (flushLiveLedger(runId)) flushed++;
+  }
+  return flushed;
+}
+
+/** Number of runs with a scheduled but unwritten live ledger (tests/ops). */
+export function pendingValidationLedgerFlushCount(): number {
+  return pendingLedgerFlushes.size;
+}
+
+function scheduleLiveLedgerPersist(run: ActiveValidationRun): void {
+  try {
+    if (pendingLedgerFlushes.has(run.runId)) return; // already batched
+    const env = process.env;
+    // Persistence disabled (no ledger directory): nothing to schedule.
+    if (!resolveLedgerDir(env)) return;
+    if (!exitFlushRegistered) {
+      exitFlushRegistered = true;
+      // A natural exit still writes the last batch. A hard kill can lose at
+      // most the last LIVE_LEDGER_FLUSH_DELAY_MS of the live file; the
+      // `-final` file is written synchronously on deactivation with the
+      // complete in-memory ledger either way.
+      process.once("exit", () => {
+        flushPendingValidationLedgers();
+      });
+    }
+    const timer = setTimeout(() => flushLiveLedger(run.runId), LIVE_LEDGER_FLUSH_DELAY_MS);
+    // Never keep the process alive just to write a staff ledger file.
+    timer.unref?.();
+    pendingLedgerFlushes.set(run.runId, { run, env, timer });
+  } catch {
+    // Best-effort; the in-memory ledger is the source of truth.
+  }
+}
+
+/**
  * The one choke point for server-side ledger recording on live staff runs.
- * Records the event, then best-effort rewrites the run's live ledger file
- * on disk. Persistence never throws and never fails the observation: a
- * failed disk write is logged by the persistence module and the run
- * continues in memory. The ValidationLedger class itself stays
- * filesystem-free (it is also used by the offline harness and by tests).
+ * Records the event in memory, then schedules a batched best-effort rewrite
+ * of the run's live ledger file (see LIVE_LEDGER_FLUSH_DELAY_MS), or writes
+ * it immediately with `persist: "now"` (run activation, which is a staff
+ * endpoint and not a measured learner path). Persistence never throws and
+ * never fails the observation: a failed disk write is logged by the
+ * persistence module and the run continues in memory. The ValidationLedger
+ * class itself stays filesystem-free (it is also used by the offline
+ * harness and by tests).
  */
 function recordPersisted(
   run: ActiveValidationRun,
   type: ValidationEventType,
   details: Record<string, unknown>,
   opts: RecordOptions = {},
+  persist: "deferred" | "now" = "deferred",
 ): ValidationEvent {
   const event = run.ledger.record(type, details, opts);
-  try {
-    persistLiveLedger(run.runId, run.ledger.toJSON());
-  } catch {
-    // persistLiveLedger never throws; defense in depth — a failed disk
-    // write must never break observation.
-  }
+  scheduleLiveLedgerPersist(run);
+  if (persist === "now") flushLiveLedger(run.runId);
   return event;
 }
 
@@ -131,7 +211,7 @@ export function activateValidationRun(
     ...(researchConsent ? { researchConsent } : {}),
   };
   activeRuns.set(runId, entry);
-  recordPersisted(entry, "session.start", { source: "server", origin: "run-activated" });
+  recordPersisted(entry, "session.start", { source: "server", origin: "run-activated" }, {}, "now");
   return entry;
 }
 
@@ -163,6 +243,10 @@ export function deactivateValidationRun(
 ): ActiveValidationRun | undefined {
   const entry = activeRuns.get(runId);
   if (!entry) return undefined;
+  // Write any batched live-file events first, so the live file on disk is
+  // complete too; the final envelope is built from the in-memory ledger and
+  // never depends on the batch.
+  flushLiveLedger(runId);
   const deactivationExport = buildDeactivationExport(entry);
   persistFinalLedger(runId, deactivationExport, env);
   activeRuns.delete(runId);
@@ -178,6 +262,8 @@ export function exportValidationRun(runId: string): ValidationLedgerExport | nul
 
 /** Test-only reset. Never call from production code paths. */
 export function resetValidationRunsForTests(): void {
+  pendingLedgerFlushes.forEach((pending) => clearTimeout(pending.timer));
+  pendingLedgerFlushes.clear();
   activeRuns.clear();
 }
 
@@ -249,6 +335,16 @@ export type ValidationAttemptScope = {
 
 /** Client turn/chunk IDs are accepted as attempt IDs only if token-shaped. */
 const SAFE_CLIENT_ATTEMPT_ID = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+/**
+ * A client-supplied identifier (turnId, chunkId, streamId) is persisted into
+ * a ledger record only when it is token-shaped — the same rule as attempt
+ * IDs. The live input schema allows any string up to 200 characters, so free
+ * text, Quran text or identifying data in an ID is dropped, never copied.
+ */
+export function safeClientId(value: unknown): string | null {
+  return typeof value === "string" && SAFE_CLIENT_ATTEMPT_ID.test(value) ? value : null;
+}
 
 /**
  * The attempt ID for one observed request. A live turn keeps the client's own
@@ -525,7 +621,7 @@ function observeStartLive(run: ActiveValidationRun, result: unknown, opts: Obser
         quranStateMutation: null,
         note: "recitation.startLive initial server-held position",
       },
-      { streamId: asString(stream?.streamId) },
+      { streamId: safeClientId(stream?.streamId) },
     ),
     recordOptions(opts),
   );
@@ -555,9 +651,9 @@ function observeIngestLiveAudio(run: ActiveValidationRun, result: unknown, opts:
   const verseFollowing = asRecord(asRecord(response?.recitation)?.verseFollowing);
   const audioDerived = response?.recognitionStatus === "transcribed";
   const ackContext: Record<string, unknown> = {};
-  const ackStreamId = asString(stream?.streamId);
-  const ackTurnId = asString(acknowledgement?.turnId);
-  const ackChunkId = asString(acknowledgement?.chunkId);
+  const ackStreamId = safeClientId(stream?.streamId);
+  const ackTurnId = safeClientId(acknowledgement?.turnId);
+  const ackChunkId = safeClientId(acknowledgement?.chunkId);
   const ackSequence = asNumber(acknowledgement?.sequence);
   if (ackStreamId) ackContext.streamId = ackStreamId;
   if (ackTurnId) ackContext.turnId = ackTurnId;

@@ -555,4 +555,66 @@ describe("live stage timing (pilot Slice 1)", () => {
     }
     expect(staffMods.liveObservation.getActiveValidationRun(runId)!.ledger.eventsOfType("live.stage-timing")).toHaveLength(5);
   });
+
+  it("returns the live response before the staff ledger file is rewritten, and the batch catches up", async () => {
+    const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const dir = mkdtempSync(path.join(tmpdir(), "live-stage-ledger-"));
+    try {
+      vi.stubEnv("QURAN_VALIDATION_LEDGER_DIR", dir);
+      stubServices(["الحمد"]);
+      const { caller, base, runId, liveObservation } = await stagedRun();
+      const livePath = path.join(dir, runId, `quran-validation-server-${runId}.json`);
+      const typesOnDisk = () => (JSON.parse(readFileSync(livePath, "utf8")).events as Array<{ type: string }>).map((e) => e.type);
+      liveObservation.flushPendingValidationLedgers();
+
+      const response = await caller.recitation.ingestLiveAudio(liveInput({ ...base, sequence: 1 }));
+      expect(response.acknowledgement.status).toBe("applied");
+      // The request's events are in memory but were not written synchronously.
+      expect(typesOnDisk()).not.toContain("live.stage-timing");
+      expect(liveObservation.pendingValidationLedgerFlushCount()).toBe(1);
+
+      liveObservation.flushPendingValidationLedgers();
+      expect(typesOnDisk()).toContain("live.stage-timing");
+
+      // Deactivation writes the full ledger to the final file.
+      await caller.recitation.ingestLiveAudio(liveInput({ ...base, sequence: 2, chunkId: "chunk-1" }));
+      const entry = liveObservation.deactivateValidationRun(runId)!;
+      const finalFile = JSON.parse(readFileSync(path.join(dir, runId, `quran-validation-server-${runId}-final.json`), "utf8"));
+      expect(finalFile.ledger.eventCount).toBe(entry.ledger.events.length);
+      expect(typesOnDisk()).toHaveLength(entry.ledger.events.length);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never persists a free-text turnId or chunkId from a real live request", async () => {
+    stubServices(["الحمد"]);
+    const { caller, base, ledger } = await stagedRun();
+    const response = await caller.recitation.ingestLiveAudio(liveInput({
+      ...base, sequence: 1, turnId: "Aisha Khan first turn", chunkId: "chunk for aisha@example.com",
+    }));
+    // The learner response still echoes the IDs exactly as before.
+    expect(response.acknowledgement).toMatchObject({ turnId: "Aisha Khan first turn", chunkId: "chunk for aisha@example.com" });
+    const events = ledger().events.filter((event) => event.type !== "session.start");
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) {
+      expect(event.details).not.toHaveProperty("turnId");
+      expect(event.details).not.toHaveProperty("chunkId");
+      expect(event.attemptId).toMatch(/^att_/);
+    }
+    expect(JSON.stringify(ledger().toJSON())).not.toMatch(/Aisha|aisha@example\.com/);
+  });
+
+  it("schedules no ledger writes for ordinary sessions", async () => {
+    stubServices(["الحمد"]);
+    const { appRouter, liveObservation } = await setup();
+    const caller = appRouter.createCaller(context({ requestId: "req_plain_batch" }));
+    const started = await start(caller);
+    await caller.recitation.ingestLiveAudio(liveInput({
+      streamId: started.stream.streamId, session: reference(started.tutor.session), sequence: 1,
+    }));
+    expect(liveObservation.pendingValidationLedgerFlushCount()).toBe(0);
+  });
 });

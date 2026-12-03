@@ -216,6 +216,9 @@ records one `live.stage-timing` event (schema
   `{ ms: null, quality: "unavailable", reason: "negative-skew" }`, one over
   2 minutes `reason: "implausible-delay"`; they are never clamped to zero.
 
+Client-supplied `turnId`, `chunkId` and `streamId` are persisted only when
+token-shaped (`[A-Za-z0-9_.:-]{1,80}`, the attempt-ID rule); anything else
+is dropped from every ledger record (the learner response is unchanged).
 Every live checkpoint, correction and diagnostics event now also carries
 `acknowledgementStatus` and `appliedSequence`, and finalized
 `attempt.diagnostics` carries `clientCapture`. No audio, transcripts, Quran
@@ -224,9 +227,16 @@ numbers, closed enums and token-shaped IDs only.
 
 ### Persisted ledger files
 
-The server ledger also survives a server restart. Every ledger mutation
-rewrites `.validation-ledgers/<runId>/quran-validation-server-<runId>.json`
-(the live file, raw ledger export), and deactivation writes
+The server ledger also survives a server restart. Ledger mutations
+rewrite `.validation-ledgers/<runId>/quran-validation-server-<runId>.json`
+(the live file, raw ledger export) in batches: the first event after a
+write schedules one rewrite `LIVE_LEDGER_FLUSH_DELAY_MS` (250 ms) later and
+every event recorded meanwhile rides along, so no synchronous full-ledger
+write sits inside a measured live response. Run activation writes
+immediately; deactivation flushes any pending batch synchronously before
+the final file, and a natural process exit flushes too, so no event is lost
+on deactivation (a hard kill can lose at most the last 250 ms of the live
+file). Deactivation also writes
 `.validation-ledgers/<runId>/quran-validation-server-<runId>-final.json`
 (the `{ runId, deactivated: true, ledger }` envelope — the same object
 `POST /deactivate` returns) once, never overwritten. The directory is
