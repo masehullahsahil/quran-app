@@ -1,15 +1,34 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
+import { Suspense, lazy, type ComponentType } from "react";
 import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { LocaleProvider } from "./contexts/LocaleContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
-import CurriculumAudit from "./pages/CurriculumAudit";
-import PronunciationLabeling from "./pages/PronunciationLabeling";
-import ValidationLauncher from "./pages/ValidationLauncher";
 import ValidationEvidencePanel from "./components/ValidationEvidencePanel";
+
+/**
+ * Staff and reviewer pages load on demand, in their own chunks, so ordinary
+ * learners never download them with the main bundle. The route paths and the
+ * pages themselves are unchanged; the fallback renders nothing for the
+ * moment the chunk takes to arrive.
+ */
+function lazyRoute(load: () => Promise<{ default: ComponentType }>) {
+  const Page = lazy(load);
+  return function LazyRoute() {
+    return (
+      <Suspense fallback={null}>
+        <Page />
+      </Suspense>
+    );
+  };
+}
+
+const CurriculumAudit = lazyRoute(() => import("./pages/CurriculumAudit"));
+const PronunciationLabeling = lazyRoute(() => import("./pages/PronunciationLabeling"));
+const ValidationLauncher = lazyRoute(() => import("./pages/ValidationLauncher"));
 
 function Router() {
   // make sure to consider if you need authentication for certain routes

@@ -330,11 +330,16 @@ describe("live stage timing (pilot Slice 1)", () => {
       },
     });
     // Parallel, not serial: both stages begin before either can have finished.
+    // A stage's start offset and duration are each rounded to whole ms on
+    // their own, so a reconstructed end (start + duration) can sit up to 1 ms
+    // from the true end. Comparisons against a reconstructed end allow that;
+    // start-to-start comparisons stay exact (rounding preserves their order).
+    const ROUNDING_TOLERANCE_MS = 1;
     const transcriptionEnd = d.stages.transcription.startOffsetMs + d.stages.transcription.durationMs;
     const evaluatorEnd = d.stages.evaluator.startOffsetMs + d.stages.evaluator.durationMs;
     expect(d.stages.evaluator.startOffsetMs).toBeLessThanOrEqual(d.stages.transcription.startOffsetMs);
-    expect(d.stages.transcription.startOffsetMs).toBeLessThanOrEqual(evaluatorEnd);
-    expect(d.stages.alignment.startOffsetMs).toBeGreaterThanOrEqual(transcriptionEnd);
+    expect(d.stages.transcription.startOffsetMs).toBeLessThanOrEqual(evaluatorEnd + ROUNDING_TOLERANCE_MS);
+    expect(d.stages.alignment.startOffsetMs).toBeGreaterThanOrEqual(transcriptionEnd - ROUNDING_TOLERANCE_MS);
 
     // Client capture timing also reaches the finalized attempt diagnostics.
     const [diagnostics] = ledger().eventsOfType("attempt.diagnostics");
