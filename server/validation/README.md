@@ -184,6 +184,44 @@ cannot enter the ledger. The shadow never changes the learner review,
 correction focus, or advancement; `QURAN_EVALUATOR_PRIMARY_CORRECTIONS`
 stays `0`.
 
+### Live stage timing (word-position pilot, Slice 1)
+
+Staff validation runs only. `liveStageTiming.ts` attaches a stage timer to
+the validation attempt scope of `recitation.ingestLiveAudio` (and no other
+route); the router's `beginLiveStage` / `endLiveStage` marks are no-ops
+without it, so ordinary learner requests and every response are unchanged.
+
+Every observed live request — interim or finalized, applied, replayed
+(`duplicate`, `out-of-order`, `stale`, `rejected`, `lost-stream`) or failed —
+records one `live.stage-timing` event (schema
+`quran.validation.live-stages.v1`):
+
+- `stages` — always the same keys: `requestReceived`, `transcription`,
+  `tracker` (interim route), `alignment` (finalized route), `evaluator`
+  (finalized ayah route), `decision` (tutor decision, where one is made),
+  `commit` (stream commit) and `response`. Each has `outcome`,
+  `startOffsetMs` (from receipt, server monotonic) and `durationMs`. Timing
+  is route-specific: on the finalized route transcription and the acoustic
+  evaluator run in parallel, so each keeps its own start offset rather than a
+  serial slot. A stage that never started is `not-run`; one that started but
+  never reported is `interrupted` with a null duration. Durations outside
+  `[0, 10 min]` become null. Transcription failures carry the stable
+  `errorCode` (e.g. `TRANSCRIPTION_FAILED`).
+- `outcome` — the acknowledgement status, or `failed` with the tRPC
+  `errorCode` when the procedure threw (message and cause never recorded).
+- `clientCapture` — the client's `captureStartedAtMs` / `captureEndedAtMs`
+  (client clock, verbatim) and the same-clock `captureDurationMs`.
+- `captureEndToServer` / `captureEndToDecision` — cross-clock ESTIMATES
+  (server wall clock minus client capture end). A negative value becomes
+  `{ ms: null, quality: "unavailable", reason: "negative-skew" }`, one over
+  2 minutes `reason: "implausible-delay"`; they are never clamped to zero.
+
+Every live checkpoint, correction and diagnostics event now also carries
+`acknowledgementStatus` and `appliedSequence`, and finalized
+`attempt.diagnostics` carries `clientCapture`. No audio, transcripts, Quran
+text, secrets or identity can enter these records: they are built from typed
+numbers, closed enums and token-shaped IDs only.
+
 ### Persisted ledger files
 
 The server ledger also survives a server restart. Every ledger mutation

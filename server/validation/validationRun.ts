@@ -136,6 +136,7 @@ export const VALIDATION_EVENT_TYPES = [
   "mic.reopened",
   "attempt.completed",
   "attempt.diagnostics",
+  "live.stage-timing",
   "safety.outcome",
   "blocker.recorded",
   "client.event",

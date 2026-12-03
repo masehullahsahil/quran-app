@@ -20,7 +20,14 @@
  */
 import type { TrpcContext } from "../_core/context";
 import type { QuranEvaluatorDiagnostics } from "../quranEvaluator";
+import { LIVE_INPUT_ACKNOWLEDGEMENTS } from "@shared/liveRecitation";
 import { parsePhonemeRetention, type ResearchConsent } from "./researchPhonemes";
+import {
+  clientCaptureTiming,
+  createLiveStageTimer,
+  finalizeLiveStages,
+  type LiveStageTimer,
+} from "./liveStageTiming";
 import {
   ValidationLedger,
   captureBuildInfo,
@@ -231,6 +238,13 @@ export type ValidationAttemptScope = {
   startedAt: string;
   /** When the evaluator's aggregate diagnostics arrived (ISO), or null. */
   evidenceReadyAt: string | null;
+  /**
+   * Per-stage timing for `recitation.ingestLiveAudio` only (live pilot
+   * Slice 1). Absent on every other route, so the router's stage helpers are
+   * no-ops there — and absent outside an active run, because the scope
+   * itself is.
+   */
+  liveStages?: LiveStageTimer;
 };
 
 /** Client turn/chunk IDs are accepted as attempt IDs only if token-shaped. */
@@ -263,6 +277,7 @@ export function createValidationAttemptScope(
     acoustic: null,
     startedAt: new Date().toISOString(),
     evidenceReadyAt: null,
+    ...(path === "recitation.ingestLiveAudio" ? { liveStages: createLiveStageTimer(rawInput) } : {}),
   };
 }
 
@@ -452,6 +467,8 @@ export type ObserveOptions = {
   startedAt?: string | null;
   /** When the evaluator diagnostics arrived (ISO). */
   evidenceReadyAt?: string | null;
+  /** Live stage timer (ingestLiveAudio inside an active run only). */
+  liveStages?: LiveStageTimer;
 };
 
 /** Attempt timestamps recorded on terminal events; ISO strings or null. */
@@ -515,6 +532,16 @@ function observeStartLive(run: ActiveValidationRun, result: unknown, opts: Obser
 }
 
 const WORD_OMITTED_EVIDENCE = new Set(["finalized-later-word", "repeated-stable-later-word"]);
+const ACKNOWLEDGEMENT_STATUSES = new Set<string>(LIVE_INPUT_ACKNOWLEDGEMENTS);
+const LIVE_RECOGNITION_STATUSES = new Set(["transcribed", "unavailable", "not-run"]);
+
+function acknowledgementStatusOf(value: unknown): string | null {
+  return typeof value === "string" && ACKNOWLEDGEMENT_STATUSES.has(value) ? value : null;
+}
+
+function liveRecognitionStatusOf(value: unknown): string | null {
+  return typeof value === "string" && LIVE_RECOGNITION_STATUSES.has(value) ? value : null;
+}
 
 function observeIngestLiveAudio(run: ActiveValidationRun, result: unknown, opts: ObserveOptions): void {
   const response = asRecord(result);
@@ -536,6 +563,29 @@ function observeIngestLiveAudio(run: ActiveValidationRun, result: unknown, opts:
   if (ackTurnId) ackContext.turnId = ackTurnId;
   if (ackChunkId) ackContext.chunkId = ackChunkId;
   if (ackSequence !== null) ackContext.sequence = ackSequence;
+  const ackStatus = acknowledgementStatusOf(acknowledgement?.status);
+  const appliedSequence = asNumber(acknowledgement?.appliedSequence);
+  if (ackStatus) ackContext.acknowledgementStatus = ackStatus;
+  if (appliedSequence !== null) ackContext.appliedSequence = appliedSequence;
+
+  // Stage timing is recorded for every observed live request — interim or
+  // finalized, applied or replayed — so a duplicate's cheap replay and a
+  // stale turn's early exit are measured too, not only the happy path.
+  if (opts.liveStages) {
+    recordPersisted(
+      run,
+      "live.stage-timing",
+      {
+        ...finalizeLiveStages(opts.liveStages, {
+          outcome: ackStatus ?? "unknown",
+          responseOutcome: "succeeded",
+        }),
+        recognitionStatus: liveRecognitionStatusOf(response?.recognitionStatus),
+        ...ackContext,
+      },
+      recordOptions(opts),
+    );
+  }
 
   if (tracker) {
     recordPersisted(
@@ -576,6 +626,9 @@ function observeIngestLiveAudio(run: ActiveValidationRun, result: unknown, opts:
         decision: attemptDecisionDetails(recitation, response),
         acoustic: acousticAttemptDetails(opts.acoustic),
         timing: attemptTiming(opts),
+        clientCapture: opts.liveStages
+          ? clientCaptureTiming(opts.liveStages.captureStartedAtMs, opts.liveStages.captureEndedAtMs)
+          : null,
         ...ackContext,
       },
       recordOptions(opts),
@@ -625,6 +678,32 @@ export function observeLiveRouterResult(
     else if (path === "recitation.ingestLiveAudio") observeIngestLiveAudio(run, result, opts);
   } catch {
     // Observation is best-effort; the live Tutor must never fail because of it.
+  }
+}
+
+/**
+ * Records stage timing for a live request whose procedure failed (threw).
+ * Stable error code only — never the message, cause, or input. Only
+ * `recitation.ingestLiveAudio` carries a stage timer; anything else is a
+ * no-op. Never throws.
+ */
+export function observeLiveRouterFailure(
+  run: ActiveValidationRun,
+  path: string,
+  error: unknown,
+  opts: ObserveOptions = {},
+): void {
+  try {
+    if (path !== "recitation.ingestLiveAudio" || !opts.liveStages) return;
+    const code = safeToken(asString(asRecord(error)?.code)) ?? "UNKNOWN";
+    recordPersisted(
+      run,
+      "live.stage-timing",
+      finalizeLiveStages(opts.liveStages, { outcome: "failed", responseOutcome: "failed", errorCode: code }),
+      recordOptions(opts),
+    );
+  } catch {
+    // Observation is best-effort; preserve the original procedure failure.
   }
 }
 

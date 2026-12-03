@@ -24,7 +24,8 @@ import type { LiveTutorSession, TutorRecitationOutcome } from "@shared/liveTutor
 import { recitationOutcome } from "@shared/liveTutor";
 import { abortContinuousTutorInput, commitContinuousTutorInput, liveTiming, reserveContinuousTutorInput, startContinuousTutorStream } from "./continuousTutor";
 import { createLiveQuranTracker, updateLiveQuranTracker } from "./liveRecitationTracker";
-import { activeValidationRunFromCtx, createValidationAttemptScope, observeFinalRecitationFailure, observeFinalRecitationResult, observeLiveRouterResult, recordAttemptAcoustic, type ValidationAttemptScope } from "./validation/liveObservation";
+import { activeValidationRunFromCtx, createValidationAttemptScope, observeFinalRecitationFailure, observeFinalRecitationResult, observeLiveRouterFailure, observeLiveRouterResult, recordAttemptAcoustic, type ValidationAttemptScope } from "./validation/liveObservation";
+import { beginLiveStage, endLiveStage, evaluatorStageOutcome } from "./validation/liveStageTiming";
 import type { LiveAudioTiming, LiveInputAcknowledgement, LiveListeningDirective, LiveWordOmittedEvent } from "@shared/liveRecitation";
 
 // Long enough for al-Baqarah 2:282, the longest ayah in the Quran, which runs
@@ -414,17 +415,18 @@ const observedLiveProcedure = publicProcedure.use(async ({ ctx, path, next, getR
   const validationAttempt = createValidationAttemptScope(ctx, path, await getRawInput().catch(() => null));
   const result = await next({ ctx: { validationAttempt } });
   // tRPC v11 middlewares receive the procedure result envelope; the actual
-  // response payload is `data`. Failures (`ok: false`) produce no response
-  // to observe.
-  if (result.ok) {
-    observeLiveRouterResult(run, path, result.data, {
-      correlationId: validationAttempt.correlationId,
-      attemptId: validationAttempt.attemptId,
-      acoustic: validationAttempt.acoustic,
-      startedAt: validationAttempt.startedAt,
-      evidenceReadyAt: validationAttempt.evidenceReadyAt,
-    });
-  }
+  // response payload is `data`. A failure (`ok: false`) has no response to
+  // observe; only its stage timing and stable error code are recorded.
+  const observeOptions = {
+    correlationId: validationAttempt.correlationId,
+    attemptId: validationAttempt.attemptId,
+    acoustic: validationAttempt.acoustic,
+    startedAt: validationAttempt.startedAt,
+    evidenceReadyAt: validationAttempt.evidenceReadyAt,
+    liveStages: validationAttempt.liveStages,
+  };
+  if (result.ok) observeLiveRouterResult(run, path, result.data, observeOptions);
+  else observeLiveRouterFailure(run, path, result.error, observeOptions);
   return result;
 });
 
@@ -596,6 +598,12 @@ export const recitationRouter = (() => {
     // Start them together to avoid adding serial latency: a configured acoustic
     // service can return confidence-gated sound observations while transcription
     // remains the reliable fallback for word recall and place-keeping.
+    // Live pilot stage timing (staff validation runs on the live route only;
+    // undefined — and every mark a no-op — for Study, Tutor and ordinary
+    // requests). Transcription and the evaluator overlap here, so each gets
+    // its own start and end rather than a serial slot.
+    const liveStages = ctx.validationAttempt?.liveStages;
+    if (input.attemptScope === "ayah") beginLiveStage(liveStages, "evaluator");
     const quranAwareReviewPromise = input.attemptScope === "ayah"
       ? evaluateQuranAwareAudio({
           audioBase64: rawBase64,
@@ -622,11 +630,27 @@ export const recitationRouter = (() => {
             : undefined,
         })
       : Promise.resolve(EMPTY_QURAN_AWARE_REVIEW);
+    if (liveStages && input.attemptScope === "ayah") {
+      // A side branch: the awaited promise below is untouched, and a
+      // rejection is still delivered to that await exactly as before.
+      quranAwareReviewPromise.then(
+        (review) => endLiveStage(liveStages, "evaluator", evaluatorStageOutcome(review.status)),
+        () => endLiveStage(liveStages, "evaluator", "failed"),
+      );
+    }
+    beginLiveStage(liveStages, "transcription");
     const transcription = await transcribeAudio({
       audio: audioBuffer,
       mimeType: input.mimeType,
       language: "ar",
     });
+    if (liveStages) {
+      if ("error" in transcription) {
+        endLiveStage(liveStages, "transcription", "failed", summarizeTranscriptionFailure(transcription).code);
+      } else {
+        endLiveStage(liveStages, "transcription", "succeeded");
+      }
+    }
     const quranAwareReview = await quranAwareReviewPromise;
     /**
      * A stable reason the client can render in the learner's own language.
@@ -739,7 +763,9 @@ export const recitationRouter = (() => {
     }
 
     if (input.attemptScope === "word" && focusedTarget) {
+      beginLiveStage(liveStages, "alignment");
       const focusedWordResult = evaluateFocusedWordTranscript(focusedTarget, transcription.text);
+      endLiveStage(liveStages, "alignment", "succeeded");
       const recognition = focusedWordResult.recognition;
       const heard = tokenizeArabic(transcription.text)[0] ?? null;
       const reviewedWord = {
@@ -792,6 +818,7 @@ export const recitationRouter = (() => {
       };
     }
 
+    beginLiveStage(liveStages, "alignment");
     const assessment = assessRecitationTranscript(input.expectedArabic, transcription.text);
     // Position tracking reuses this alignment as its only evidence — there is
     // one word aligner in the app, and this is it. The neighbours are aligned
@@ -808,6 +835,7 @@ export const recitationRouter = (() => {
         ? assessRecitationTranscript(input.nextAyahArabic, transcription.text)
         : null,
     });
+    endLiveStage(liveStages, "alignment", "succeeded");
     const coach = createCoachSummary({ ...assessment, learningLevel: input.learningLevel, uiLanguage: input.uiLanguage });
 
     return {
@@ -928,6 +956,9 @@ export const recitationRouter = (() => {
       return { stream, tutor: null, nextChannel };
     }),
     ingestLiveAudio: observedLiveProcedure.input(liveTutorAudioInput).mutation(async ({ ctx, input }) => {
+      // Staff validation runs only; undefined for every ordinary request, so
+      // each stage mark below is a no-op and the response is unchanged.
+      const liveStages = (ctx as ValidationAwareContext).validationAttempt?.liveStages;
       const { audioBuffer } = decodeRecitationAudio(input.audioBase64);
       const audioHash = createHash("sha256").update(audioBuffer).digest("hex");
       const reservation = reserveContinuousTutorInput<LiveRouteReplay>({
@@ -1019,11 +1050,13 @@ export const recitationRouter = (() => {
           }
 
           const recitation = await evaluateRecitationAttempt({ ctx, input: trustedInput });
+          beginLiveStage(liveStages, "decision");
           const tutor = applyTrustedTutorRecitation(input.session, {
             surah: session.surah,
             ayah: session.ayah,
             result: recitation,
           });
+          endLiveStage(liveStages, "decision", tutor.status === "updated" && tutor.session ? "succeeded" : tutor.status === "stale" ? "stale" : "rejected");
           if (tutor.status !== "updated" || !tutor.session) {
             abortContinuousTutorInput(input.streamId, input.sequence);
             return {
@@ -1051,6 +1084,7 @@ export const recitationRouter = (() => {
             tutor,
             outcome: tutorOutcome(tutor, recitation.verseFollowing.reason),
           };
+          beginLiveStage(liveStages, "commit");
           const committed = commitContinuousTutorInput({
             streamId: input.streamId,
             turnId: input.turnId,
@@ -1061,6 +1095,7 @@ export const recitationRouter = (() => {
             tracker,
             replay,
           });
+          endLiveStage(liveStages, "commit", committed ? "succeeded" : "failed");
           if (!committed) throw new TRPCError({ code: "CONFLICT", message: "The live turn could not be committed." });
           return {
             acknowledgement: committed.acknowledgement,
@@ -1085,7 +1120,15 @@ export const recitationRouter = (() => {
           };
         }
 
+        beginLiveStage(liveStages, "transcription");
         const transcription = await transcribeAudio({ audio: audioBuffer, mimeType: input.mimeType, language: "ar" });
+        if (liveStages) {
+          if ("error" in transcription) {
+            endLiveStage(liveStages, "transcription", "failed", summarizeTranscriptionFailure(transcription).code);
+          } else {
+            endLiveStage(liveStages, "transcription", "succeeded");
+          }
+        }
         if ("error" in transcription) {
           // Same diagnostics as the finalised-turn path: an interim chunk
           // that cannot be transcribed reports `recognitionStatus:
@@ -1118,6 +1161,7 @@ export const recitationRouter = (() => {
             tutor: currentLookup.handoff,
           };
         }
+        beginLiveStage(liveStages, "tracker");
         const trackerUpdate = updateLiveQuranTracker({
           tracker: reservation.snapshot.tracker,
           expectedArabic: context.expectedArabic,
@@ -1125,8 +1169,11 @@ export const recitationRouter = (() => {
           stability: input.stability,
           sequence: input.sequence,
         });
+        endLiveStage(liveStages, "tracker", "succeeded");
         const omission = trackerUpdate.omission;
+        if (omission) beginLiveStage(liveStages, "decision");
         const tutor = omission ? applyTrustedTutorLiveOmission(input.session, omission) : null;
+        if (tutor) endLiveStage(liveStages, "decision", tutor.status === "updated" && tutor.session ? "succeeded" : tutor.status === "stale" ? "stale" : "rejected");
         if (tutor && (tutor.status !== "updated" || !tutor.session)) {
           abortContinuousTutorInput(input.streamId, input.sequence);
           return {
@@ -1154,6 +1201,7 @@ export const recitationRouter = (() => {
           tutor,
           outcome: tutor ? tutorOutcome(tutor) : null,
         };
+        beginLiveStage(liveStages, "commit");
         const committed = commitContinuousTutorInput({
           streamId: input.streamId,
           turnId: input.turnId,
@@ -1164,6 +1212,7 @@ export const recitationRouter = (() => {
           tracker: trackerUpdate.tracker,
           replay,
         });
+        endLiveStage(liveStages, "commit", committed ? "succeeded" : "failed");
         if (!committed) throw new TRPCError({ code: "CONFLICT", message: "The live chunk could not be committed." });
         return {
           acknowledgement: committed.acknowledgement,
