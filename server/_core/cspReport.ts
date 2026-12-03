@@ -45,6 +45,15 @@ export const MAX_DIRECTIVE_LENGTH = 40;
 
 const capDirective = (value: string): string => value.slice(0, MAX_DIRECTIVE_LENGTH);
 
+/**
+ * Longest disposition kept. Browsers send "report" or "enforce"; the field is
+ * caller-controlled and is logged (as both `status` and `details`), so it gets
+ * the same parse-time cap as the directive. Missing or empty stays "report".
+ */
+export const MAX_DISPOSITION_LENGTH = 40;
+
+const capDisposition = (value: string): string => value.slice(0, MAX_DISPOSITION_LENGTH) || "report";
+
 /** Reduce a URL (or CSP keyword) to something safe to log. */
 export function safeResource(value: string): string {
   if (!value) return "unknown";
@@ -72,7 +81,7 @@ function fromLegacy(report: Raw): CspViolation {
     directive: capDirective(str(report["effective-directive"]) || str(report["violated-directive"]).split(" ")[0]) || "unknown",
     blocked: safeResource(str(report["blocked-uri"])),
     documentPath: safePath(str(report["document-uri"])),
-    disposition: str(report.disposition) || "report",
+    disposition: capDisposition(str(report.disposition)),
   };
 }
 
@@ -81,7 +90,7 @@ function fromReportingApi(body: Raw): CspViolation {
     directive: capDirective(str(body.effectiveDirective)) || "unknown",
     blocked: safeResource(str(body.blockedURL)),
     documentPath: safePath(str(body.documentURL)),
-    disposition: str(body.disposition) || "report",
+    disposition: capDisposition(str(body.disposition)),
   };
 }
 
