@@ -135,7 +135,25 @@ export type UseContinuousTutorAudioInput = {
    * Never changes capture behavior.
    */
   onAttemptTrace?: AttemptTraceFn;
+  /**
+   * Additive validation instrumentation at the capture's real lifecycle
+   * points: the detector confirming speech (`vad.turnOpened`), the detector
+   * ending a turn (`vad.turnEnded`), and the recorder settling a closed turn
+   * (`capture.turnSettled`). Numbers and enums only, keyed by the turn ID.
+   * Unset outside a staff validation run; never changes capture behavior.
+   */
+  onInstrument?: CaptureInstrumentFn;
 };
+
+export type CaptureInstrumentKind = "vad.turnOpened" | "vad.turnEnded" | "capture.turnSettled";
+export type CaptureInstrumentFn = (
+  kind: CaptureInstrumentKind,
+  details: Record<string, unknown>,
+  ids: { attemptId: string },
+) => void;
+
+/** How a closed turn's recorder finished. */
+type SettledBy = "recorder-stop" | "flush-timeout" | "recorder-error" | "recorder-inactive";
 
 export type ContinuousTutorAudio = {
   /** Whether a hands-free session could run in this browser at all. */
@@ -162,8 +180,10 @@ export type ContinuousTutorAudio = {
    * Not a silence event and not overridable by one — a detector still reporting
    * "speaking" cannot undo this, because the turn has already been taken and
    * marked never-submit before the recorder has even finished flushing.
+   *
+   * Returns whether a turn was open to close (diagnostics only).
    */
-  interrupt: () => void;
+  interrupt: () => boolean;
   /** The app is about to be audible. Capture stops; nothing is submitted. */
   holdForPlayback: (kind: "coach" | "qari") => void;
   /** The app has stopped being audible. Capture does not resume by itself. */
@@ -254,6 +274,17 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     setState(next);
   }, []);
 
+  /** Validation instrumentation: a no-op when unset, and never throws. */
+  const instrument = useCallback((kind: CaptureInstrumentKind, details: Record<string, unknown>, attemptId: string) => {
+    const fn = callbacks.current.onInstrument;
+    if (!fn) return;
+    try {
+      fn(kind, details, { attemptId });
+    } catch {
+      /* observation only */
+    }
+  }, []);
+
   const stopInterimTimer = useCallback(() => {
     if (interimTimerRef.current !== null) {
       clearInterval(interimTimerRef.current);
@@ -268,12 +299,27 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
    * recorder never reports. Either way it runs once: `settled` is the guard,
    * and an abandoned turn assembles nothing at all.
    */
-  const settleTurn = useCallback((turn: OpenTurn) => {
+  const settleTurn = useCallback((turn: OpenTurn, settledBy: SettledBy) => {
     if (turn.settled) return;
     turn.settled = true;
     if (turn.flushTimer !== null) {
       clearTimeout(turn.flushTimer);
       turn.flushTimer = null;
+    }
+    if (callbacks.current.onInstrument) {
+      // What the recorder actually produced: sizes and counts, never bytes.
+      const settledAtMs = Date.now();
+      instrument("capture.turnSettled", {
+        scope: turn.scope,
+        endReason: turn.endReason,
+        settledBy,
+        submitted: turn.submit === true,
+        bytes: turn.chunks.reduce((total, chunk) => total + (chunk.size || 0), 0),
+        chunkCount: turn.chunks.length,
+        mimeType: turnMimeType(turn.chunks[0]?.type || turn.recorder?.mimeType),
+        durationMs: Math.max(0, (turn.endedAtMs ?? settledAtMs) - turn.startedAtMs),
+        flushMs: turn.endedAtMs === null ? undefined : Math.max(0, settledAtMs - turn.endedAtMs),
+      }, turn.turnId);
     }
     // The decision was made when the turn closed and cannot be revisited here.
     // An interrupted or abandoned turn has a recorder that is still flushing
@@ -291,7 +337,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       captureStartedAtMs: turn.startedAtMs,
       captureEndedAtMs: turn.endedAtMs ?? Date.now(),
     });
-  }, []);
+  }, [instrument]);
 
   /**
    * Close the open turn.
@@ -304,9 +350,9 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
    *
    * It decides; it does not assemble. See `settleTurn`.
    */
-  const closeTurn = useCallback((reason: TurnEndReason) => {
+  const closeTurn = useCallback((reason: TurnEndReason): boolean => {
     const turn = openTurnRef.current;
-    if (!turn) return;
+    if (!turn) return false;
     openTurnRef.current = null;
     stopInterimTimer();
     vadRef.current?.disarm();
@@ -336,8 +382,8 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     const recorder = turn.recorder;
     if (!recorder || recorder.state === "inactive") {
       // Nothing more is coming. Safe to assemble now.
-      settleTurn(turn);
-      return;
+      settleTurn(turn, "recorder-inactive");
+      return true;
     }
 
     if (turn.submit) {
@@ -348,7 +394,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       // The recorder still owes us one `dataavailable` with the tail of the
       // recitation. `onstop` assembles once it arrives; this is the cap for a
       // recorder that never gets there.
-      turn.flushTimer = setTimeout(() => settleTurn(turn), HANDS_FREE_TIMING.recorderFlushMs);
+      turn.flushTimer = setTimeout(() => settleTurn(turn, "flush-timeout"), HANDS_FREE_TIMING.recorderFlushMs);
     }
 
     try {
@@ -356,8 +402,9 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     } catch {
       // A recorder the browser already closed. Whatever it gave us is what
       // there is.
-      settleTurn(turn);
+      settleTurn(turn, "recorder-error");
     }
+    return true;
   }, [applyState, settleTurn, stopInterimTimer]);
 
   /**
@@ -370,12 +417,18 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const handleVoiceEvent = useCallback((event: VoiceActivityEvent, vadState: VoiceActivityState) => {
     // A frame that arrives after the turn closed — the timer had one more tick
     // in flight when the server interrupted — changes nothing.
-    if (!openTurnRef.current) return;
+    const openTurn = openTurnRef.current;
+    if (!openTurn) return;
     if (!canCapture(stateRef.current)) return;
 
     switch (event) {
       case "speech-started":
         applyState("learner-speaking");
+        instrument("vad.turnOpened", {
+          scope: openTurn.scope,
+          msSinceArmed: vadState.elapsedMs,
+          noiseFloor: vadState.noiseFloor,
+        }, openTurn.turnId);
         return;
       // A pause inside recitation. Nothing about the capture changes, which is
       // the entire point of having a short-pause threshold at all.
@@ -386,9 +439,25 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
         callbacks.current.onIdle?.();
         return;
       case "turn-ended":
+        instrument("vad.turnEnded", {
+          scope: openTurn.scope,
+          vadEndReason: "silence",
+          voicedMs: vadState.voicedMs,
+          elapsedMs: vadState.elapsedMs,
+          silenceMs: vadState.silenceMs,
+          noiseFloor: vadState.noiseFloor,
+        }, openTurn.turnId);
         closeTurn("silence");
         return;
       case "max-turn": {
+        instrument("vad.turnEnded", {
+          scope: openTurn.scope,
+          vadEndReason: vadState.voicedMs < vadState.config.minSpeechMs ? "max-turn-no-speech" : "max-turn",
+          voicedMs: vadState.voicedMs,
+          elapsedMs: vadState.elapsedMs,
+          silenceMs: vadState.silenceMs,
+          noiseFloor: vadState.noiseFloor,
+        }, openTurn.turnId);
         // The safety cap fired, but the learner never spoke: this is not an
         // attempt. Silence before first speech is never a failed recitation —
         // the recorder stops (the cap's safety job), but nothing is submitted
@@ -405,7 +474,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
         return;
       }
     }
-  }, [applyState, closeTurn]);
+  }, [applyState, closeTurn, instrument]);
 
   const vad = useVoiceActivity({ onEvent: handleVoiceEvent });
   const vadRef = useRef(vad);
@@ -553,11 +622,11 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     };
     // The final `dataavailable` has arrived by now, so this is where a
     // submitted turn is actually assembled.
-    recorder.onstop = () => settleTurn(turn);
+    recorder.onstop = () => settleTurn(turn, "recorder-stop");
     recorder.onerror = () => {
       // A recorder that failed mid-turn has nothing trustworthy to submit.
       if (openTurnRef.current === turn) closeTurn("abandoned");
-      else settleTurn(turn);
+      else settleTurn(turn, "recorder-error");
     };
 
     openTurnRef.current = turn;
@@ -587,10 +656,11 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
 
   const finish = useCallback(() => closeTurn("manual"), [closeTurn]);
 
-  const interrupt = useCallback(() => {
+  const interrupt = useCallback((): boolean => {
     vadRef.current.setGated(true);
-    closeTurn("interrupt");
+    const closed = closeTurn("interrupt");
     if (stateRef.current !== "session-lost") applyState("waiting");
+    return closed;
   }, [applyState, closeTurn]);
 
   const holdForPlayback = useCallback((kind: "coach" | "qari") => {

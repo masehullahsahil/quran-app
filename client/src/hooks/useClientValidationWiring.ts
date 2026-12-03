@@ -15,7 +15,18 @@
  *   - `mic.reopened` → `mic.reopened` with the resume scope and the measured
  *     gap since playback ended
  * - `useLiveRecitationStream` → `instrumentLive`
- *   - `interim.abandoned` → a numeric `client.event` trace
+ *   - `stream.opened` (opened / no-stream / failed), `stream.lost` and
+ *     `interim.abandoned` (retry exhausted) → allow-listed `client.event`s
+ *   - each send, retry (`retry: true`), answer (`acknowledgementStatus`,
+ *     `appliedSequence`) and failure rides the existing interim
+ *     `attempt.lifecycle` traces
+ * - `useContinuousTutorAudio` → `instrumentCapture`
+ *   - `vad.turnOpened` (speech confirmed), `vad.turnEnded` (the detector
+ *     ended the turn), `capture.turnSettled` (the recorder settled), keyed
+ *     by the capture turn ID
+ * - a server word-omitted interruption → `recordInterruption`
+ *   - one local `tutor.interrupted` event with response-received and
+ *     capture-closed timing, recorded after capture was already interrupted
  * - capture, live stream, and finalised-turn review → `traceAttempt`
  *   - one `attempt.lifecycle` event per step (capture started/finalised,
  *     submission eligible/started/responded/failed/skipped), details
@@ -46,6 +57,9 @@
  * where the server echoed one).
  */
 import { useRef } from "react";
+import type { LiveWordOmittedEvent } from "@shared/liveRecitation";
+import type { CaptureInstrumentKind } from "./useContinuousTutorAudio";
+import type { LiveAnswerMeta, LiveStreamInstrumentKind } from "./useLiveRecitationStream";
 import {
   collectDeviceMetadata,
   createClientValidationLog,
@@ -58,7 +72,16 @@ import {
 /** The orchestrator kinds this wiring accepts. Mirrors its `onInstrument`. */
 export type PlaybackInstrumentKind = "tts.step" | "qari.step" | "mic.reopened";
 /** The live-stream kinds this wiring accepts. Mirrors its `onInstrument`. */
-export type LiveInstrumentKind = "interim.abandoned";
+export type LiveInstrumentKind = LiveStreamInstrumentKind;
+
+/** What Home knows about one server interruption, after capture closed. */
+export type InterruptionRecordInput = {
+  omission: LiveWordOmittedEvent;
+  meta: LiveAnswerMeta | undefined;
+  /** Client clock, read right after `continuous.interrupt()` returned. */
+  captureClosedAtMs: number;
+  captureWasOpen: boolean;
+};
 
 export type ClientValidationWiring = {
   /** The run log, or null outside a staff validation run. */
@@ -83,6 +106,24 @@ export type ClientValidationWiring = {
    * is active.
    */
   traceAttempt: AttemptTraceFn | undefined;
+  /** Drop-in for `useContinuousTutorAudio`'s `onInstrument`. */
+  instrumentCapture:
+    | ((kind: CaptureInstrumentKind, details: Record<string, unknown>, ids: { attemptId: string }) => void)
+    | undefined;
+  /**
+   * Records one local `tutor.interrupted` event. Call only AFTER
+   * `continuous.interrupt()` has run; it never touches the network.
+   */
+  recordInterruption: ((input: InterruptionRecordInput) => void) | undefined;
+};
+
+const NO_WIRING: ClientValidationWiring = {
+  log: null,
+  instrumentPlayback: undefined,
+  instrumentLive: undefined,
+  traceAttempt: undefined,
+  instrumentCapture: undefined,
+  recordInterruption: undefined,
 };
 
 /** Finite numbers pass; everything else is not evidence. */
@@ -136,9 +177,7 @@ function markReloadInterruptedAttempts(log: ClientValidationLog): void {
 
 function createWiring(): ClientValidationWiring {
   const runId = getActiveValidationRunId();
-  if (!runId) {
-    return { log: null, instrumentPlayback: undefined, instrumentLive: undefined, traceAttempt: undefined };
-  }
+  if (!runId) return NO_WIRING;
   // Restore before recording anything new: the log used to be in-memory
   // only, so a page reload started a blank log and orphaned the server's
   // correlation ids on the client side (run_e6872ef0aa84e7b7dc7ac447).
@@ -190,20 +229,62 @@ function createWiring(): ClientValidationWiring {
     log.recordMicReopened(scope === "word" || scope === "ayah" ? scope : undefined, undefined, extra);
   };
 
+  // Both channels below go through the log's per-kind runtime allow-list
+  // (INSTRUMENTATION_SCHEMA): only typed numbers, enums and token join IDs
+  // survive, whatever the hook passes.
   const instrumentLive = (kind: LiveInstrumentKind, details: Record<string, unknown>): void => {
-    if (kind === "interim.abandoned") {
-      const extra: Record<string, unknown> = {};
-      const attempts = num(details["attempts"]);
-      if (attempts !== null) extra["attempts"] = attempts;
-      log.recordInstrumentation("interim.abandoned", extra);
+    if (kind === "interim.abandoned" || kind === "stream.opened" || kind === "stream.lost") {
+      log.recordInstrumentation(kind, details);
     }
+  };
+
+  const instrumentCapture = (
+    kind: CaptureInstrumentKind,
+    details: Record<string, unknown>,
+    ids: { attemptId: string },
+  ): void => {
+    if (kind === "vad.turnOpened" || kind === "vad.turnEnded" || kind === "capture.turnSettled") {
+      log.recordInstrumentation(kind, details, { attemptId: ids.attemptId });
+    }
+  };
+
+  const recordInterruption = (input: InterruptionRecordInput): void => {
+    const meta = input.meta;
+    const diff = (later: number | undefined, earlier: number | undefined) =>
+      typeof later === "number" && typeof earlier === "number" ? later - earlier : undefined;
+    log.recordTutorInterrupted(
+      {
+        source: "server-word-omitted",
+        surah: input.omission.surah,
+        ayah: input.omission.ayah,
+        targetWordIndex: input.omission.targetWordIndex,
+        heardThroughWordIndex: input.omission.heardThroughWordIndex,
+        evidence: input.omission.evidence,
+        streamId: meta?.streamId,
+        chunkId: meta?.chunkId,
+        sequence: meta?.sequence,
+        appliedSequence: meta?.appliedSequence,
+        acknowledgementStatus: meta?.acknowledgementStatus,
+        sendAttempt: meta?.sendAttempt,
+        captureEndedAtMs: meta?.captureEndedAtMs,
+        requestSentAtMs: meta?.requestSentAtMs,
+        responseReceivedAtMs: meta?.responseReceivedAtMs,
+        captureClosedAtMs: input.captureClosedAtMs,
+        requestRoundTripMs: diff(meta?.responseReceivedAtMs, meta?.requestSentAtMs),
+        responseToCaptureClosedMs: diff(input.captureClosedAtMs, meta?.responseReceivedAtMs),
+        captureEndToResponseMs: diff(meta?.responseReceivedAtMs, meta?.captureEndedAtMs),
+        captureEndToCaptureClosedMs: diff(input.captureClosedAtMs, meta?.captureEndedAtMs),
+        captureWasOpen: input.captureWasOpen,
+      },
+      { attemptId: meta?.turnId ?? null },
+    );
   };
 
   const traceAttempt: AttemptTraceFn = (input) => {
     log.recordAttemptLifecycle(input);
   };
 
-  return { log, instrumentPlayback, instrumentLive, traceAttempt };
+  return { log, instrumentPlayback, instrumentLive, traceAttempt, instrumentCapture, recordInterruption };
 }
 
 /**

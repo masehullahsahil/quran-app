@@ -75,7 +75,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
-import type { LiveListeningDirective } from "@shared/liveRecitation";
+import type { LiveInputAcknowledgementStatus, LiveListeningDirective } from "@shared/liveRecitation";
 import type { SupportedLanguageCode } from "@shared/languages";
 import type { LearningLevel } from "@shared/learningPath";
 import {
@@ -98,13 +98,19 @@ export type UseLiveRecitationStreamInput = {
   reference: LiveSessionReference | null;
   learningLevel: LearningLevel;
   uiLanguage: SupportedLanguageCode;
-  /** Every server answer, already mapped. The caller decides what to show. */
-  onEvent: (event: LiveTutorServerEvent) => void;
   /**
-   * Additive validation instrumentation. Called when the live path gives up
-   * after its bounded retries. Never changes streaming behavior.
+   * Every server answer, already mapped. The caller decides what to show.
+   * Answers to an ingest request also carry {@link LiveAnswerMeta}: the join
+   * IDs and client-clock timing of that request, for validation timing only.
    */
-  onInstrument?: (kind: "interim.abandoned", details: Record<string, unknown>) => void;
+  onEvent: (event: LiveTutorServerEvent, meta?: LiveAnswerMeta) => void;
+  /**
+   * Additive validation instrumentation: the stream opening (or not), the
+   * server reporting the stream lost, and the live path giving up after its
+   * bounded retries. Numbers, enums and join IDs only. Never changes
+   * streaming behavior.
+   */
+  onInstrument?: (kind: LiveStreamInstrumentKind, details: Record<string, unknown>) => void;
   /**
    * Additive validation tracing: why each rolling chunk was or was not sent,
    * and how each send resolved. Identifiers, enums, and sizes only — never
@@ -112,6 +118,28 @@ export type UseLiveRecitationStreamInput = {
    * so their drops are not mistaken for missing final submissions.
    */
   onAttemptTrace?: AttemptTraceFn;
+};
+
+export type LiveStreamInstrumentKind = "interim.abandoned" | "stream.opened" | "stream.lost";
+
+/**
+ * The request an answer belongs to, as the browser knows it: join IDs and
+ * client-clock instants. Never the audio, never its hash. Computed for every
+ * answer (two clock reads); read only by staff validation wiring.
+ */
+export type LiveAnswerMeta = {
+  streamId: string;
+  turnId: string;
+  chunkId: string;
+  sequence: number;
+  /** 1-based send attempt that produced this answer. */
+  sendAttempt: number;
+  captureEndedAtMs: number;
+  requestSentAtMs: number;
+  responseReceivedAtMs: number;
+  /** The server's acknowledgement of this request. */
+  acknowledgementStatus: LiveInputAcknowledgementStatus;
+  appliedSequence: number;
 };
 
 /**
@@ -255,7 +283,10 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
    * turn is already closed and the handoff carries the same revision, so the
    * teaching sequence is keyed to the same plan and performed once.
    */
-  const handleAnswer = useCallback((answer: NonNullable<Awaited<ReturnType<NonNullable<typeof ingest>["mutateAsync"]>>>) => {
+  const handleAnswer = useCallback((
+    answer: NonNullable<Awaited<ReturnType<NonNullable<typeof ingest>["mutateAsync"]>>>,
+    meta: LiveAnswerMeta,
+  ) => {
     appliedSequenceRef.current = answer.acknowledgement.appliedSequence;
     setChannel(answer.nextChannel);
 
@@ -273,12 +304,18 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
       // stop streaming rather than sending chunks into a stream nobody holds.
       // The lesson itself is a separate question, and the next finalised turn
       // is what answers it.
+      latest.current.onInstrument?.("stream.lost", {
+        streamId: meta.streamId,
+        sequence: answer.acknowledgement.sequence,
+        appliedSequence: answer.acknowledgement.appliedSequence,
+        attempt: meta.sendAttempt,
+      });
       closeStream();
-      latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement });
+      latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement }, meta);
       return;
     }
     if (answer.tutor?.status === "lost") {
-      latest.current.onEvent({ type: "lost" });
+      latest.current.onEvent({ type: "lost" }, meta);
       return;
     }
     // The one authoritative outcome, whether this answer is the original or
@@ -290,18 +327,18 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         omission: answer.event,
         session: answer.tutor.session,
         action: answer.tutor.action,
-      });
+      }, meta);
       return;
     }
     if (answer.acknowledgement.status !== "applied") {
       // A duplicate carrying nothing authoritative, an out-of-order arrival, or
       // a chunk the server refused. Bookkeeping, and never learner-visible.
-      latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement });
+      latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement }, meta);
       return;
     }
     // Following along. Provisional by definition, and never rendered as a
     // correction: `possible-skip` lives in here and stays here.
-    latest.current.onEvent({ type: "tracking", directive: answer.nextChannel, stream: answer.stream });
+    latest.current.onEvent({ type: "tracking", directive: answer.nextChannel, stream: answer.stream }, meta);
   }, [closeStream, setChannel]);
 
   /**
@@ -318,13 +355,23 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
     setAwaitingAnswer(true);
     const traceIds = { path: "interim" as const, attemptId: request.payload.chunkId, correlationId: null };
     const sentAtMs = Date.now();
+    const sendAttempt = request.attempts + 1;
+    const streamIdForTrace = request.payload.streamId;
     emitAttemptTrace(latest.current.onAttemptTrace, {
       ...traceIds,
       stage: "submission.started",
-      details: { route: "live", attempt: request.attempts + 1, sequence: request.payload.sequence },
+      details: {
+        route: "live",
+        attempt: sendAttempt,
+        sequence: request.payload.sequence,
+        // A retry re-sends the retained request byte for byte.
+        retry: request.attempts > 0,
+        streamId: streamIdForTrace,
+      },
     });
     void Promise.resolve(mutate(request.payload))
       .then((answer) => {
+        const receivedAtMs = Date.now();
         // Resolved, whatever it says. The request is no longer unknown.
         unresolvedRef.current = null;
         setAwaitingAnswer(false);
@@ -333,13 +380,28 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
           stage: "submission.responded",
           details: {
             route: "live",
-            attempt: request.attempts + 1,
-            elapsedMs: Date.now() - sentAtMs,
+            attempt: sendAttempt,
+            elapsedMs: receivedAtMs - sentAtMs,
             acknowledgementStatus: answer?.acknowledgement?.status,
+            appliedSequence: answer?.acknowledgement?.appliedSequence,
             recognitionStatus: answer?.recognitionStatus,
+            streamId: streamIdForTrace,
           },
         });
-        if (answer) handleAnswer(answer);
+        if (answer) {
+          handleAnswer(answer, {
+            streamId: request.payload.streamId,
+            turnId: request.payload.turnId,
+            chunkId: request.payload.chunkId,
+            sequence: request.payload.sequence,
+            sendAttempt,
+            captureEndedAtMs: request.payload.captureEndedAtMs,
+            requestSentAtMs: sentAtMs,
+            responseReceivedAtMs: receivedAtMs,
+            acknowledgementStatus: answer.acknowledgement.status,
+            appliedSequence: answer.acknowledgement.appliedSequence,
+          });
+        }
       })
       .catch((error: unknown) => {
         request.attempts += 1;
@@ -352,6 +414,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
             elapsedMs: Date.now() - sentAtMs,
             errorCode: attemptErrorCode(error),
             willRetry: request.attempts < LIVE_RETRY.maxAttempts,
+            streamId: streamIdForTrace,
           },
         });
         if (request.attempts >= LIVE_RETRY.maxAttempts) {
@@ -363,7 +426,11 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
           unresolvedRef.current = null;
           abandonedRef.current = true;
           setInterimAbandoned(true);
-          latest.current.onInstrument?.("interim.abandoned", { attempts: request.attempts });
+          latest.current.onInstrument?.("interim.abandoned", {
+            attempts: request.attempts,
+            sequence: request.payload.sequence,
+            streamId: streamIdForTrace,
+          });
           closeStream();
           return;
         }
@@ -410,9 +477,18 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
     // linger into a lesson that has a working stream again.
     setInterimAbandoned(false);
 
+    const openRequestedAtMs = Date.now();
     void Promise.resolve(startLive.mutateAsync({ session: reference }))
       .then((answer) => {
         if (!answer) return;
+        latest.current.onInstrument?.("stream.opened", {
+          outcome: answer.stream ? "opened" : "no-stream",
+          streamId: answer.stream?.streamId,
+          lastSequence: answer.stream?.lastSequence,
+          directive: answer.nextChannel,
+          elapsedMs: Date.now() - openRequestedAtMs,
+          tutorStatus: answer.tutor?.status,
+        });
         if (!answer.stream) {
           // Stale, lost, or a lesson in a state that cannot be streamed.
           // Nothing is invented from here.
@@ -427,6 +503,10 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         setChannel(answer.nextChannel);
       })
       .catch(() => {
+        latest.current.onInstrument?.("stream.opened", {
+          outcome: "failed",
+          elapsedMs: Date.now() - openRequestedAtMs,
+        });
         // Unreachable is not lost. The lesson keeps working on finalised turns,
         // and a later revision may open a stream successfully.
         streamIdRef.current = null;

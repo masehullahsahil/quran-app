@@ -1137,3 +1137,79 @@ describe("the app's own audio is never the learner's", () => {
     expect(callsTo("recitation.evaluateWithTutor")).toHaveLength(submitted);
   });
 });
+
+/* ------------------- slice 2: the interruption seen by a staff validation run */
+
+describe("a staff validation run observes the interruption without changing it", () => {
+  const RUN_ID = "run_cccccccccccccccccccccccc";
+  type LoggedEvent = { type: string; attemptId: string | null; details: Record<string, unknown> };
+  const setUrl = (search: string) =>
+    (window as unknown as { happyDOM: { setURL: (url: string) => void } }).happyDOM.setURL(`http://localhost/${search}`);
+  const validationLog = () =>
+    (window as unknown as { __quranValidationLog?: { events: LoggedEvent[] } }).__quranValidationLog;
+
+  afterEach(() => {
+    setUrl("");
+    window.sessionStorage.clear();
+    delete (window as unknown as { __quranValidationLog?: unknown }).__quranValidationLog;
+  });
+
+  async function interruptOnce() {
+    transcripts = ["الحمد", "الحمد لله", "الحمد لله العالمين", "الحمد لله العالمين"];
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await until(() => played.includes(WORD_AUDIO_URL));
+  }
+
+  it("records one tutor.interrupted with the capture closed after the response", async () => {
+    window.sessionStorage.clear();
+    setUrl(`?validation=1&validationRunId=${RUN_ID}`);
+    await interruptOnce();
+
+    // The behaviour is the ordinary one: the word was taught, nothing evaluated.
+    expect(played).toContain(WORD_AUDIO_URL);
+    expect(callsTo("recitation.evaluateWithTutor")).toHaveLength(0);
+
+    const events = validationLog()?.events ?? [];
+    const interrupted = events.filter((event) => event.type === "tutor.interrupted");
+    expect(interrupted).toHaveLength(1);
+    const [event] = interrupted;
+    expect(event.details).toMatchObject({
+      source: "server-word-omitted",
+      surah: 1,
+      ayah: AYAH_NUMBER,
+      targetWordIndex: 3,
+      captureWasOpen: true,
+      acknowledgementStatus: "applied",
+    });
+    const d = event.details as Record<string, number>;
+    expect(d.responseReceivedAtMs).toBeGreaterThanOrEqual(d.requestSentAtMs);
+    expect(d.captureClosedAtMs).toBeGreaterThanOrEqual(d.responseReceivedAtMs);
+    expect(d.responseToCaptureClosedMs).toBe(d.captureClosedAtMs - d.responseReceivedAtMs);
+    expect(event.attemptId).toEqual(expect.any(String));
+
+    // The same capture turn opened in the VAD and was settled by the recorder.
+    const lifecycle = events
+      .filter((entry) => entry.type === "client.event" && entry.attemptId === event.attemptId)
+      .map((entry) => entry.details.kind);
+    expect(lifecycle).toContain("vad.turnOpened");
+    expect(lifecycle).toContain("capture.turnSettled");
+    expect(events.some((entry) => entry.type === "client.event" && entry.details.kind === "stream.opened")).toBe(true);
+
+    // Nothing in the run log names the Quran text or carries audio.
+    const serialised = JSON.stringify(events);
+    for (const arabic of [TARGET, AYAH_ARABIC, ...transcripts]) expect(serialised).not.toContain(arabic);
+    expect(serialised).not.toMatch(/audioBase64|audioHash|transcript/);
+  });
+
+  it("an ordinary session records nothing and sends the same requests", async () => {
+    window.sessionStorage.clear();
+    await interruptOnce();
+    expect(played).toContain(WORD_AUDIO_URL);
+    expect(validationLog()).toBeUndefined();
+    expect(window.sessionStorage.length).toBe(0);
+    expect(routerCalls.filter((call) => /validation/i.test(call.name))).toEqual([]);
+  });
+});
