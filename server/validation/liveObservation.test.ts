@@ -10,6 +10,7 @@ import {
   createValidationAttemptScope,
   deactivateValidationRun,
   exportValidationRun,
+  flushPendingValidationLedgers,
   getActiveValidationRun,
   observeFinalRecitationFailure,
   observeFinalRecitationResult,
@@ -528,7 +529,7 @@ describe("ledger persistence", () => {
     abstentionReason: null,
   };
 
-  it("writes the live file on every mutation and the final file on deactivate", () => {
+  it("writes the live file in batches and the final file on deactivate", () => {
     const runId = createRunId();
     const run = activateValidationRun(runId);
     const livePath = path.join(dir, runId, liveLedgerFileName(runId));
@@ -556,6 +557,8 @@ describe("ledger persistence", () => {
       },
       { attemptId: "att_0123456789abcdef01234567", acoustic: shadowDiagnostics },
     );
+    // Observation batches the live-file write off the response path.
+    expect(flushPendingValidationLedgers()).toBe(1);
     const live = JSON.parse(readFileSync(livePath, "utf8")) as {
       events: Array<{ type: string; attemptId: string | null }>;
     };
