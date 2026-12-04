@@ -245,6 +245,19 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
   const openedForRef = useRef<string | null>(null);
   /** Set once the live path has been given up on for this session. */
   const abandonedRef = useRef(false);
+  /**
+   * The session+revision whose stream the server reported lost. Fail closed:
+   * no new stream is opened for it; a new session or revision may open one.
+   * Kept apart from `openedForRef`, which `closeStream` clears.
+   */
+  const lostForRef = useRef<string | null>(null);
+  /**
+   * The open call, held by reference. `useMutation` may hand back a new object
+   * on any render; that must not count as a reason to open a stream again.
+   */
+  const startLiveRef = useRef(startLive?.mutateAsync);
+  startLiveRef.current = startLive?.mutateAsync;
+  const canStartLive = Boolean(startLive?.mutateAsync);
   const latest = useRef(input);
   latest.current = input;
 
@@ -310,6 +323,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         appliedSequence: answer.acknowledgement.appliedSequence,
         attempt: meta.sendAttempt,
       });
+      lostForRef.current = openedForRef.current;
       closeStream();
       latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement }, meta);
       return;
@@ -462,23 +476,25 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
    */
   useEffect(() => {
     const reference = input.reference;
-    if (!input.enabled || !reference || !startLive?.mutateAsync || abandonedRef.current) {
+    const startLiveCall = startLiveRef.current;
+    if (!input.enabled || !reference || !startLiveCall || abandonedRef.current) {
       if (!input.enabled || !reference) {
         abandonedRef.current = false;
+        lostForRef.current = null;
         setInterimAbandoned(false);
         closeStream();
       }
       return;
     }
     const key = `${reference.sessionId}#${reference.revision}`;
-    if (openedForRef.current === key || streamIdRef.current) return;
+    if (openedForRef.current === key || lostForRef.current === key || streamIdRef.current) return;
     openedForRef.current = key;
     // A new session gets a clean indicator; a previous abandonment must not
     // linger into a lesson that has a working stream again.
     setInterimAbandoned(false);
 
     const openRequestedAtMs = Date.now();
-    void Promise.resolve(startLive.mutateAsync({ session: reference }))
+    void Promise.resolve(startLiveCall({ session: reference }))
       .then((answer) => {
         if (!answer) return;
         latest.current.onInstrument?.("stream.opened", {
@@ -512,7 +528,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         streamIdRef.current = null;
         setOpen(false);
       });
-  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, startLive, closeStream, setChannel]);
+  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, canStartLive, closeStream, setChannel]);
 
   useEffect(() => () => closeStream(), [closeStream]);
 
