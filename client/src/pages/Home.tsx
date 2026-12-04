@@ -89,7 +89,7 @@ import { createFinalAttemptTrace } from "@/lib/validationCapture";
 import { handsFreePlanFor, type HandsFreePlan } from "@/lib/handsFreePlan";
 import { createCoachSpeechProvider, getLastNeuralDiagnostic, type CoachSpeechProvider, type CoachSpeechTextResolver, type NeuralDiagnostic } from "@/lib/coachSpeechProvider";
 import { interruptHandoff, interruptsCapture, type LiveTutorServerEvent } from "@/lib/tutorLiveTransport";
-import { useLiveRecitationStream } from "@/hooks/useLiveRecitationStream";
+import { useLiveRecitationStream, type LiveAnswerMeta } from "@/hooks/useLiveRecitationStream";
 import type { MasteryState } from "@shared/memorization";
 import {
   createVerseFollowingPosition,
@@ -1770,6 +1770,7 @@ export default function Home() {
   const continuous = useContinuousTutorAudio({
     onTurn: handleFinalisedTurn,
     onAttemptTrace: validationWiring.traceAttempt,
+    onInstrument: validationWiring.instrumentCapture,
     onInterim: handleInterimAudioRef,
     onUnavailable: handleMicrophoneUnavailable,
     /**
@@ -1846,13 +1847,19 @@ export default function Home() {
    * server decides, alone, whether what it heard amounts to a skipped word.
    * The browser's whole part in that decision is supplying ordered audio.
    */
-  const handleLiveEvent = useCallback((event: LiveTutorServerEvent) => {
+  const recordInterruption = validationWiring.recordInterruption;
+  const handleLiveEvent = useCallback((event: LiveTutorServerEvent, meta?: LiveAnswerMeta) => {
     if (interruptsCapture(event)) {
       // Server authority. Capture stops now, mid-word, and the partial audio is
       // discarded rather than submitted — the server has already decided, and
       // asking it the same question again could produce a second answer.
-      continuousRef.current?.interrupt();
+      const captureWasOpen = continuousRef.current?.interrupt() ?? false;
+      // Staff validation only (undefined otherwise): the clock is read after
+      // capture has already closed, and recording is local — it can neither
+      // delay the interruption nor reach the network.
+      const captureClosedAtMs = recordInterruption ? Date.now() : 0;
       tutorRef.current.applyHandoff(interruptHandoff(event));
+      recordInterruption?.({ omission: event.omission, meta, captureClosedAtMs, captureWasOpen });
       return;
     }
     if (event.type === "lost") {
@@ -1864,7 +1871,7 @@ export default function Home() {
     // and disappear will stop and correct something that was right, and a
     // duplicate chunk is not news. While the server is still deciding, the
     // screen goes on saying "Listening."
-  }, []);
+  }, [recordInterruption]);
 
   const liveStream = useLiveRecitationStream({
     enabled: handsFreeOn && continuous.active,

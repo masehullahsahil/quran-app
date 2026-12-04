@@ -199,8 +199,9 @@ describe("interim stream abandonment", () => {
       await Promise.resolve();
     });
 
-    expect(instrumented).toHaveLength(1);
-    expect(instrumented[0]).toMatchObject({
+    const abandoned = instrumented.filter((entry) => entry.kind === "interim.abandoned");
+    expect(abandoned).toHaveLength(1);
+    expect(abandoned[0]).toMatchObject({
       kind: "interim.abandoned",
       details: { attempts: LIVE_RETRY.maxAttempts },
     });
@@ -227,7 +228,7 @@ describe("interim stream abandonment", () => {
       await Promise.resolve();
     });
 
-    expect(instrumented).toEqual([]);
+    expect(instrumented.filter((entry) => entry.kind === "interim.abandoned")).toEqual([]);
     expect(latest?.interimAbandoned).toBe(false);
   });
 });
@@ -325,7 +326,7 @@ describe("interim attempt lifecycle tracing", () => {
     expect(JSON.stringify(traces)).not.toContain("network down");
     expect(traces.filter((trace) => trace.stage === "submission.started")).toHaveLength(LIVE_RETRY.maxAttempts);
     // Behavior unchanged: the existing abandonment signal still fires once.
-    expect(instrumented).toHaveLength(1);
+    expect(instrumented.filter((entry) => entry.kind === "interim.abandoned")).toHaveLength(1);
     expect(latest?.interimAbandoned).toBe(true);
   });
 

@@ -393,6 +393,7 @@ export type ClientValidationEventType =
   | "mic.reopened"
   | "client.event"
   | "attempt.lifecycle"
+  | "tutor.interrupted"
   | "note";
 
 /**
@@ -417,8 +418,12 @@ export type ClientInstrumentationKind =
   | "vad.turnEnded"
   /** A captured turn settled: what the recorder actually produced. */
   | "capture.turnSettled"
-  /** The live interim stream gave up after bounded retries. */
-  | "interim.abandoned";
+  /** The live interim stream gave up after bounded retries (retry exhausted). */
+  | "interim.abandoned"
+  /** `recitation.startLive` resolved: a stream opened, was refused, or failed. */
+  | "stream.opened"
+  /** The server answered `lost-stream`: the stream is gone and was closed. */
+  | "stream.lost";
 
 /** How one coach TTS step resolved. `display` is a shown-only sentence. */
 export type TtsStepResolution = "onend" | "onerror" | "backstop" | "silent-immediate" | "display";
@@ -428,6 +433,160 @@ export type ClientInstrumentFn = (
   kind: ClientInstrumentationKind | "mic.reopened",
   details: Record<string, unknown>,
 ) => void;
+
+/**
+ * Live word-position pilot, Slice 2: the runtime allow-list for every
+ * `client.event` instrumentation kind.
+ *
+ * Each kind names exactly which fields it may carry and what type each must
+ * be. Anything else — an unexpected key, a string that is not a short token,
+ * an enum value outside its set, a non-finite number — is dropped at record
+ * time, so a careless or hostile caller still cannot put audio, a transcript,
+ * Quran text, a secret, PII, or an audio hash into the log. Join IDs
+ * (`streamId`) are kept only when token-shaped.
+ */
+type FieldRule =
+  | { type: "number" }
+  | { type: "boolean" }
+  | { type: "token" }
+  | { type: "enum"; values: readonly string[] };
+
+const NUM: FieldRule = { type: "number" };
+const BOOL: FieldRule = { type: "boolean" };
+const TOKEN: FieldRule = { type: "token" };
+const oneOf = (...values: string[]): FieldRule => ({ type: "enum", values });
+
+const SCOPE_RULE = oneOf("ayah", "word");
+const MIME_RULE = oneOf("audio/webm", "audio/ogg", "audio/wav", "audio/mp4", "audio/mpeg");
+const DIRECTIVE_RULE = oneOf(
+  "keep-listening",
+  "interrupt-learner",
+  "play-target-word",
+  "listen-for-target-word",
+  "listen-for-full-ayah",
+  "listen-next-ayah",
+  "wait",
+  "do-not-listen",
+);
+const ACK_RULE = oneOf("applied", "duplicate", "stale", "out-of-order", "rejected", "lost-stream");
+
+export const INSTRUMENTATION_SCHEMA: Record<ClientInstrumentationKind, Record<string, FieldRule>> = {
+  "tts.step": { audibleMs: NUM },
+  "qari.step": { audibleMs: NUM },
+  "vad.turnOpened": {
+    scope: SCOPE_RULE,
+    /** Ms from arming the detector to confirmed speech. */
+    msSinceArmed: NUM,
+    /** The adapted room level when speech was confirmed (0..1). */
+    noiseFloor: NUM,
+  },
+  "vad.turnEnded": {
+    scope: SCOPE_RULE,
+    vadEndReason: oneOf("silence", "max-turn", "max-turn-no-speech"),
+    voicedMs: NUM,
+    elapsedMs: NUM,
+    silenceMs: NUM,
+    noiseFloor: NUM,
+  },
+  "capture.turnSettled": {
+    scope: SCOPE_RULE,
+    endReason: oneOf("silence", "max-turn", "manual", "interrupt", "abandoned"),
+    settledBy: oneOf("recorder-stop", "flush-timeout", "recorder-error", "recorder-inactive"),
+    submitted: BOOL,
+    bytes: NUM,
+    chunkCount: NUM,
+    mimeType: MIME_RULE,
+    durationMs: NUM,
+    /** Ms from the turn closing to the recorder settling. */
+    flushMs: NUM,
+  },
+  "interim.abandoned": { attempts: NUM, sequence: NUM, streamId: TOKEN },
+  "stream.opened": {
+    outcome: oneOf("opened", "no-stream", "failed"),
+    streamId: TOKEN,
+    lastSequence: NUM,
+    directive: DIRECTIVE_RULE,
+    elapsedMs: NUM,
+    tutorStatus: oneOf("updated", "stale", "rejected", "lost"),
+  },
+  "stream.lost": { streamId: TOKEN, sequence: NUM, appliedSequence: NUM, attempt: NUM },
+};
+
+/** The fields a `tutor.interrupted` event may carry. */
+export const TUTOR_INTERRUPTED_SCHEMA: Record<string, FieldRule> = {
+  source: oneOf("server-word-omitted"),
+  /** Server-held position of the omission: indexes only, never the word. */
+  surah: NUM,
+  ayah: NUM,
+  targetWordIndex: NUM,
+  heardThroughWordIndex: NUM,
+  evidence: oneOf("finalized-later-word", "repeated-stable-later-word"),
+  /** Join IDs with the server ledger. */
+  streamId: TOKEN,
+  chunkId: TOKEN,
+  sequence: NUM,
+  appliedSequence: NUM,
+  acknowledgementStatus: ACK_RULE,
+  sendAttempt: NUM,
+  /** Client clock (epoch ms) for the chunk and its round trip. */
+  captureEndedAtMs: NUM,
+  requestSentAtMs: NUM,
+  responseReceivedAtMs: NUM,
+  captureClosedAtMs: NUM,
+  /** Derived, same client clock. */
+  requestRoundTripMs: NUM,
+  responseToCaptureClosedMs: NUM,
+  captureEndToResponseMs: NUM,
+  captureEndToCaptureClosedMs: NUM,
+  /** False when no turn was open to close (already closed by other means). */
+  captureWasOpen: BOOL,
+};
+
+/** Join-ID tokens: no spaces, no prose, no payloads. */
+const DETAIL_TOKEN = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+/**
+ * Applies one schema. Never throws; never spreads the input. Numbers are kept
+ * only when finite and rounded to whole units.
+ */
+export function sanitizeBySchema(
+  schema: Record<string, FieldRule>,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, rule] of Object.entries(schema)) {
+    let value: unknown;
+    try {
+      value = raw[key];
+    } catch {
+      continue;
+    }
+    if (rule.type === "number") {
+      if (typeof value === "number" && Number.isFinite(value)) out[key] = Math.round(value * 1000) / 1000;
+    } else if (rule.type === "boolean") {
+      if (typeof value === "boolean") out[key] = value;
+    } else if (rule.type === "token") {
+      if (typeof value === "string" && DETAIL_TOKEN.test(value)) out[key] = value;
+    } else if (typeof value === "string" && rule.values.includes(value)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** The allow-listed details for one instrumentation kind. Unknown kinds keep nothing. */
+export function sanitizeInstrumentationDetails(
+  kind: ClientInstrumentationKind,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const schema = INSTRUMENTATION_SCHEMA[kind];
+  return schema ? sanitizeBySchema(schema, raw ?? {}) : {};
+}
+
+/** Join-ID guard for attemptIds recorded with instrumentation. */
+function safeJoinId(value: string | null | undefined): string | null {
+  return typeof value === "string" && DETAIL_TOKEN.test(value) ? value : null;
+}
 
 export type ClientValidationEvent = {
   seq: number;
@@ -520,15 +679,34 @@ export function createClientValidationLog(opts: {
       return record("mic.reopened", { ...(scope ? { scope } : {}), ...extraDetails }, recordOpts);
     },
     /**
-     * Generic pipeline instrumentation on the `client.event` channel. Numeric
-     * only — callers must not put audio, transcripts, or PII in `details`.
+     * Pipeline instrumentation on the `client.event` channel. Details pass
+     * through {@link sanitizeInstrumentationDetails}: only the kind's
+     * allow-listed, well-typed fields survive, so audio, transcripts, Quran
+     * text, secrets, PII and audio hashes cannot enter the log.
      */
     recordInstrumentation(
       kind: ClientInstrumentationKind,
       details: Record<string, unknown> = {},
       recordOpts: { attemptId?: string | null; correlationId?: string | null } = {},
     ) {
-      return record("client.event", { kind, ...details }, recordOpts);
+      return record(
+        "client.event",
+        { kind, ...sanitizeInstrumentationDetails(kind, details) },
+        { attemptId: safeJoinId(recordOpts.attemptId), correlationId: recordOpts.correlationId ?? null },
+      );
+    },
+    /**
+     * A server word-omitted interruption, as the browser lived it: when the
+     * answer arrived and when local capture closed. Recorded locally only,
+     * after capture has already been interrupted. Allow-listed by
+     * {@link TUTOR_INTERRUPTED_SCHEMA}; the attempt ID is the capture turn ID.
+     */
+    recordTutorInterrupted(details: Record<string, unknown>, recordOpts: { attemptId?: string | null } = {}) {
+      return record(
+        "tutor.interrupted",
+        sanitizeBySchema(TUTOR_INTERRUPTED_SCHEMA, details ?? {}),
+        { attemptId: safeJoinId(recordOpts.attemptId) },
+      );
     },
     /**
      * One step of an attempt's submission lifecycle. Details are passed
@@ -712,6 +890,12 @@ export type AttemptTraceDetails = {
   /** 1-based send attempt (interim retries reuse the same payload). */
   attempt?: number;
   sequence?: number;
+  /** The server's `acknowledgement.appliedSequence` (interim answers). */
+  appliedSequence?: number;
+  /** True when this send re-sends a retained request whose outcome was unknown. */
+  retry?: boolean;
+  /** The live stream the interim chunk was sent on (server-generated UUID). */
+  streamId?: string;
   willRetry?: boolean;
   /** The server returned a recitation review (false: stale/lost session). */
   recitationReturned?: boolean;
@@ -743,8 +927,8 @@ export type AttemptTraceInput = {
 /** Additive tracing callback for hooks. Ignored when unset. */
 export type AttemptTraceFn = (input: AttemptTraceInput) => void;
 
-const TRACE_NUMBER_KEYS = ["bytes", "durationMs", "elapsedMs", "attempt", "sequence"] as const;
-const TRACE_BOOLEAN_KEYS = ["acousticEligible", "willRetry", "recitationReturned"] as const;
+const TRACE_NUMBER_KEYS = ["bytes", "durationMs", "elapsedMs", "attempt", "sequence", "appliedSequence"] as const;
+const TRACE_BOOLEAN_KEYS = ["acousticEligible", "willRetry", "recitationReturned", "retry"] as const;
 const TRACE_ENUM_KEYS = [
   "endReason",
   "skipReason",
@@ -756,6 +940,7 @@ const TRACE_ENUM_KEYS = [
   "acknowledgementStatus",
   "serverAttemptId",
   "errorCode",
+  "streamId",
 ] as const;
 /** Short identifier-like tokens only: no spaces, so no sentences or payloads. */
 const TRACE_TOKEN = /^[A-Za-z0-9_.:/+-]{1,48}$/;

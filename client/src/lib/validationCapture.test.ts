@@ -95,43 +95,49 @@ describe("createClientValidationLog", () => {
 describe("pipeline instrumentation", () => {
   it("carries tts.step, vad, capture, and interim events on the client.event channel", () => {
     const log = createClientValidationLog({ runId: "run_test" });
-    log.recordInstrumentation("tts.step", {
-      key: "handsfree.nowYouSayIt",
-      spoken: true,
-      resolvedBy: "silent-immediate",
-      audibleMs: 403,
-    });
-    log.recordInstrumentation("vad.turnOpened", { noiseFloor: 0.002, enterThreshold: 0.0158 });
+    log.recordInstrumentation("tts.step", { audibleMs: 403 });
+    log.recordInstrumentation("vad.turnOpened", { scope: "ayah", msSinceArmed: 640, noiseFloor: 0.002 });
     log.recordInstrumentation("vad.turnEnded", {
-      reason: "silence",
+      scope: "ayah",
+      vadEndReason: "silence",
       voicedMs: 2100,
+      elapsedMs: 4200,
       silenceMs: 1850,
       noiseFloor: 0.004,
     });
-    log.recordInstrumentation("capture.turnSettled", { blobBytes: 18432, chunkCount: 3, reason: "turn-ended" });
+    log.recordInstrumentation("capture.turnSettled", {
+      scope: "ayah", endReason: "silence", settledBy: "recorder-stop", submitted: true,
+      bytes: 18432, chunkCount: 3, mimeType: "audio/webm", durationMs: 4200, flushMs: 35,
+    });
     log.recordInstrumentation("interim.abandoned", { attempts: 3 });
 
     const events = log.events;
-    expect(events.map((event) => event.type)).toEqual([
-      "client.event",
-      "client.event",
-      "client.event",
-      "client.event",
-      "client.event",
-    ]);
-    expect(events[0]?.details).toMatchObject({ kind: "tts.step", resolvedBy: "silent-immediate" });
-    expect(events[1]?.details).toMatchObject({ kind: "vad.turnOpened", noiseFloor: 0.002 });
-    expect(events[2]?.details).toMatchObject({ kind: "vad.turnEnded", reason: "silence", voicedMs: 2100 });
-    expect(events[3]?.details).toMatchObject({ kind: "capture.turnSettled", blobBytes: 18432, chunkCount: 3 });
-    expect(events[4]?.details).toMatchObject({ kind: "interim.abandoned", attempts: 3 });
+    expect(events.map((event) => event.type)).toEqual(Array(5).fill("client.event"));
+    expect(events[0]?.details).toEqual({ kind: "tts.step", audibleMs: 403 });
+    expect(events[1]?.details).toEqual({ kind: "vad.turnOpened", scope: "ayah", msSinceArmed: 640, noiseFloor: 0.002 });
+    expect(events[2]?.details).toMatchObject({ kind: "vad.turnEnded", vadEndReason: "silence", voicedMs: 2100 });
+    expect(events[3]?.details).toMatchObject({ kind: "capture.turnSettled", bytes: 18432, chunkCount: 3, submitted: true });
+    expect(events[4]?.details).toEqual({ kind: "interim.abandoned", attempts: 3 });
   });
 
-  it("keeps instrumentation numeric: no audio, no transcripts, no PII in the helpers' contract", () => {
-    // The helpers take plain detail objects; the ledger's sanitizer is what
-    // enforces the denylist. This pins the intended shape: counts and timings.
+  it("drops every field outside the kind's runtime allow-list (no locale keys, prose, audio, hashes)", () => {
     const log = createClientValidationLog({ runId: "run_test" });
-    const event = log.recordInstrumentation("capture.turnSettled", { blobBytes: 100, chunkCount: 1, reason: "x" });
-    expect(Object.keys(event.details).sort()).toEqual(["blobBytes", "chunkCount", "kind", "reason"]);
+    const tts = log.recordInstrumentation("tts.step", { key: "handsfree.nowYouSayIt", spoken: true, audibleMs: 10 });
+    expect(tts.details).toEqual({ kind: "tts.step", audibleMs: 10 });
+    const settled = log.recordInstrumentation("capture.turnSettled", {
+      blobBytes: 100,
+      reason: "x",
+      endReason: "a sentence with spaces",
+      mimeType: "text/html",
+      bytes: Number.NaN,
+      chunkCount: "3",
+      audioBase64: "UklGRiQAAABXQVZF",
+      audioHash: "9f86d081884c7d659a2feaa0c55ad015",
+      transcript: "الحمد لله",
+    });
+    expect(settled.details).toEqual({ kind: "capture.turnSettled" });
+    const opened = log.recordInstrumentation("stream.opened", { outcome: "opened", streamId: "id with spaces", directive: "sing" });
+    expect(opened.details).toEqual({ kind: "stream.opened", outcome: "opened" });
   });
 });
 
