@@ -1179,6 +1179,18 @@ export default function Home() {
           attempt: { audioBase64, mimeType, learningLevel, uiLanguage, attemptScope },
         });
         trace.responded("tutor", handoff);
+        if (handoff.tutor.status === "lost" && handsFreeOnRef.current) {
+          // Hands-free, and the server no longer has this lesson (a recycled
+          // instance). Fail closed into the reconnect state: capture stops,
+          // nothing is applied, the Quran does not move, and the panel stays
+          // up with its Restart, which re-opens a fresh lesson at this ayah
+          // through `startLesson`'s repair. The last trusted turn is kept on
+          // screen only so the panel does not unmount; the live stream will
+          // not reopen for this session/revision (its lost-stream guard), and
+          // nothing is sent against it until Restart replaces it.
+          continuousRef.current?.markSessionLost();
+          return;
+        }
         // The lesson moved, or did not, on the server. Either way this is the
         // answer and the page does not second-guess it.
         tutorRef.current.applyHandoff(handoff.tutor);
@@ -1681,6 +1693,9 @@ export default function Home() {
    * below that names a word, compares a recitation, or moves an ayah.
    */
   const [handsFreeOn, setHandsFreeOn] = useState(false);
+  /** Read by the review path, which can run from an earlier render's closure. */
+  const handsFreeOnRef = useRef(false);
+  handsFreeOnRef.current = handsFreeOn;
   const [coachMuted, setCoachMuted] = useState(false);
   handsFreeRef.current = handsFreeOn;
   const handsFreeSupported = continuousAudioSupported();
