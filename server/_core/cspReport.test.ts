@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_DIRECTIVE_LENGTH, createViolationDeduper, parseCspReports, registerCspReportEndpoint, safeResource } from "./cspReport";
+import { MAX_DIRECTIVE_LENGTH, MAX_DISPOSITION_LENGTH, createViolationDeduper, parseCspReports, registerCspReportEndpoint, safeResource } from "./cspReport";
 import { createApp } from "./app";
 
 describe("parseCspReports", () => {
@@ -47,6 +47,29 @@ describe("parseCspReports", () => {
     // Real directive names pass through untouched.
     const [real] = parseCspReports({ "csp-report": { "effective-directive": "script-src-elem" } });
     expect(real.directive).toBe("script-src-elem");
+  });
+
+  it("caps an over-long disposition at parse time in both formats", () => {
+    const long = "e".repeat(5000);
+    const [legacy] = parseCspReports({ "csp-report": { disposition: long } });
+    expect(legacy.disposition).toBe("e".repeat(MAX_DISPOSITION_LENGTH));
+    const [api] = parseCspReports([{ type: "csp-violation", body: { disposition: long } }]);
+    expect(api.disposition).toBe("e".repeat(MAX_DISPOSITION_LENGTH));
+    expect(MAX_DISPOSITION_LENGTH).toBe(MAX_DIRECTIVE_LENGTH);
+  });
+
+  it.each(["report", "enforce"])("passes the real disposition %s through untouched in both formats", (value) => {
+    const [legacy] = parseCspReports({ "csp-report": { disposition: value } });
+    expect(legacy.disposition).toBe(value);
+    const [api] = parseCspReports([{ type: "csp-violation", body: { disposition: value } }]);
+    expect(api.disposition).toBe(value);
+  });
+
+  it.each([undefined, "", 42, null])("defaults a missing or empty disposition (%s) to report in both formats", (value) => {
+    const [legacy] = parseCspReports({ "csp-report": { disposition: value } });
+    expect(legacy.disposition).toBe("report");
+    const [api] = parseCspReports([{ type: "csp-violation", body: { disposition: value } }]);
+    expect(api.disposition).toBe("report");
   });
 
   it("reduces data and blob URLs to their scheme", () => {
@@ -191,5 +214,28 @@ describe("POST /api/csp-report through createApp", () => {
     const entry = JSON.parse(line!);
     expect(entry.details.directive).toBe("d".repeat(MAX_DIRECTIVE_LENGTH));
     expect(line).not.toContain("d".repeat(MAX_DIRECTIVE_LENGTH + 1));
+  });
+
+  it.each([
+    ["application/csp-report", (d: string) => JSON.stringify({ "csp-report": {
+      "document-uri": "https://app.example/", "effective-directive": "media-src",
+      "blocked-uri": "https://cdn.example/a.mp3", disposition: d,
+    } })],
+    ["application/reports+json", (d: string) => JSON.stringify([{ type: "csp-violation", body: {
+      documentURL: "https://app.example/", effectiveDirective: "media-src",
+      blockedURL: "https://cdn.example/a.mp3", disposition: d,
+    } }])],
+  ] as const)("logs an over-long disposition capped to the limit (%s)", async (contentType, body) => {
+    const logs = captureLogs();
+    const url = await startApp();
+    const res = await fetch(url, { method: "POST", headers: { "content-type": contentType }, body: body("e".repeat(2000)) });
+    expect(res.status).toBe(204);
+
+    const line = logs().split("\n").find(l => l.includes("csp.violation"));
+    expect(line).toBeDefined();
+    const entry = JSON.parse(line!);
+    expect(entry.status).toBe("e".repeat(MAX_DISPOSITION_LENGTH));
+    expect(entry.details.disposition).toBe("e".repeat(MAX_DISPOSITION_LENGTH));
+    expect(line).not.toContain("e".repeat(MAX_DISPOSITION_LENGTH + 1));
   });
 });
