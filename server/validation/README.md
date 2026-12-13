@@ -288,7 +288,9 @@ browser events (interruption, VAD, capture, stream), and reports:
 - timing, stream and ECHO-01 coverage, and per-stage missing-evidence counts.
   Browser playback counts as an interruption's ECHO-01 evidence only if it
   starts in that interruption's interval, which ends at the next microphone
-  reopen, turn opening or interruption, or after 30 s;
+  reopen, turn opening or interruption, or after 30 s — and, for a `chunk`
+  label, before the same as-of browser boundary used for the turn's own
+  browser events, so playback after the labelled chunk cannot count;
 - warnings: labels without server evidence (excluded from every rate),
   rejected labels, a missing or other-run browser log, and every rate whose
   denominator is zero (reported as null, never 0 %).

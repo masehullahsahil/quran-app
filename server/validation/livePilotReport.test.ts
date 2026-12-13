@@ -551,4 +551,38 @@ describe("ECHO playback bounded to its interruption (Codex P2)", () => {
     }), NOW)!;
     expect(credited(report)).toEqual(["turn-P"]);
   });
+
+  it("caps chunk-label playback at the as-of client boundary, inside the interruption window", () => {
+    const server = builder(SERVER_BASE);
+    const client = builder(SERVER_BASE + 50);
+    server.add("live.stage-timing", "turn-K", stageTiming(1), 1_000);
+    server.add("correction.decided", "turn-K", correction(1, 3), 1_001);
+    client.add("client.event", "turn-K", { kind: "vad.turnOpened", scope: "ayah" }, 500);
+    client.add("attempt.lifecycle", "turn-K:1", { stage: "submission.started", path: "interim", sequence: 1 }, 900);
+    client.add("tutor.interrupted", "turn-K", { sequence: 1, responseReceivedAtMs: 1, captureClosedAtMs: 2 }, 1_100);
+    // The next chunk is the as-of cutoff for a label at chunk 1…
+    client.add("attempt.lifecycle", "turn-K:2", { stage: "submission.started", path: "interim", sequence: 2 }, 1_900);
+    // …and playback starts after it, still well inside the interruption window
+    // (nothing reopened the microphone or interrupted again).
+    client.add("playback.started", null, { playbackSource: "qari" }, 2_200);
+    const evidence = {
+      server: { runId: RUN_ID, ledger: { runId: RUN_ID, events: server.events } },
+      client: { runId: RUN_ID, events: client.events },
+    };
+    expect(2_200 - 1_100).toBeLessThan(ECHO_PLAYBACK_WINDOW_MS);
+
+    const chunk = buildLivePilotReport(
+      labels([lbl("K", "turn-K", "omission", 3, 3, { asOf: { boundary: "chunk", sequence: 1 } })]), evidence, NOW,
+    )!;
+    expect(chunk.rows[0]).toMatchObject({ clientInterrupted: true, clientPlaybackAfterInterruption: false });
+    expect(chunk.coverage.echo.interruptionsWithClientPlaybackAfter).toEqual({ numerator: 0, denominator: 1, rate: 0 });
+
+    // A label whose boundary includes that playback still credits it.
+    const later = buildLivePilotReport(
+      labels([lbl("K", "turn-K", "omission", 3, 3, { asOf: { boundary: "chunk", sequence: 2 } })]), evidence, NOW,
+    )!;
+    expect(later.rows[0].clientPlaybackAfterInterruption).toBe(true);
+    const whole = buildLivePilotReport(labels([lbl("W", "turn-K", "omission", 3, 3)]), evidence, NOW)!;
+    expect(whole.rows[0].clientPlaybackAfterInterruption).toBe(true);
+  });
 });

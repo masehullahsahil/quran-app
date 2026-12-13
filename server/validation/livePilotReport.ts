@@ -271,17 +271,29 @@ function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
  * later chunk can never score an earlier one.
  */
 function boundedTurnEvents(turnEvents: Event[], label: LivePilotLabel): Event[] {
-  if (label.asOf.boundary === "turn-end") return turnEvents;
+  const within = asOfBoundary(turnEvents, label);
+  return turnEvents.filter(within);
+}
+
+/**
+ * The label's as-of boundary on one side's clock, as a predicate. Derived
+ * from that side's turn events: a sequenced event is inside when it is at or
+ * before the as-of sequence; any other event — including one that is not the
+ * turn's own, such as browser playback — only when it precedes the turn's
+ * first later-sequence event. A `turn-end` boundary admits everything.
+ */
+function asOfBoundary(turnEvents: Event[], label: LivePilotLabel): (event: Event) => boolean {
+  if (label.asOf.boundary === "turn-end") return () => true;
   const cutoff = label.asOf.sequence;
   let laterAt = Number.POSITIVE_INFINITY;
   for (const event of turnEvents) {
     const sequence = int(event.details.sequence);
     if (sequence !== null && sequence > cutoff && event.t < laterAt) laterAt = event.t;
   }
-  return turnEvents.filter((event) => {
+  return (event) => {
     const sequence = int(event.details.sequence);
     return sequence !== null ? sequence <= cutoff : event.t < laterAt;
-  });
+  };
 }
 
 /**
@@ -324,12 +336,13 @@ function sampleRow(label: LivePilotLabel, server: Event[], client: Event[], play
   const turn = label.attemptId;
   const chunkPrefix = `${turn}:`;
   const serverEvents = boundedTurnEvents(server.filter((event) => event.attemptId === turn), label);
-  const clientEvents = boundedTurnEvents(
-    client.filter(
-      (event) => event.attemptId !== null && (event.attemptId === turn || event.attemptId.startsWith(chunkPrefix)),
-    ),
-    label,
+  const clientTurnEvents = client.filter(
+    (event) => event.attemptId !== null && (event.attemptId === turn || event.attemptId.startsWith(chunkPrefix)),
   );
+  // One browser-side as-of boundary for everything read off the browser:
+  // the turn's own events and the playback credited to its interruption.
+  const withinClientAsOf = asOfBoundary(clientTurnEvents, label);
+  const clientEvents = clientTurnEvents.filter(withinClientAsOf);
   // Joined only by evidence inside the boundary: a turn whose only records
   // come after the as-of chunk is excluded, not scored as "no interruption".
   const joinedServer = serverEvents.length > 0;
@@ -434,7 +447,11 @@ function sampleRow(label: LivePilotLabel, server: Event[], client: Event[], play
     playbackDirective: corrections.some((event) => asRecord(event.details.playbackDirective) !== null),
     clientPlaybackAfterInterruption:
       intervalEnd !== null &&
-      playbackStarts.some((event) => event.t >= firstInterruption!.t && event.t < intervalEnd),
+      // Inside the matching interruption interval *and* the label's as-of
+      // boundary: playback after the labelled chunk is not that chunk's echo.
+      playbackStarts.some(
+        (event) => event.t >= firstInterruption!.t && event.t < intervalEnd && withinClientAsOf(event),
+      ),
     missingStages,
   };
 }
