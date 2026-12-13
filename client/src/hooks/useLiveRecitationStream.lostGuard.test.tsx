@@ -37,6 +37,10 @@ const startLiveCalls: Array<{ sessionId: string; revision: number }> = [];
 /** How many distinct mutation objects the hook was handed. */
 let mutationObjects = 0;
 let ingestImpl: (payload: unknown) => Promise<unknown> = () => Promise.reject(new Error("unset"));
+/** The directive a new stream opens with. */
+let openChannel = "keep-listening";
+/** When set, every `startLive` answer waits for it. */
+let startLiveGate: Promise<void> | null = null;
 
 vi.mock("@/lib/trpc", () => ({
   trpc: {
@@ -48,11 +52,12 @@ vi.mock("@/lib/trpc", () => ({
           return {
             mutateAsync: ({ session }: { session: { sessionId: string; revision: number } }) => {
               startLiveCalls.push({ sessionId: session.sessionId, revision: session.revision });
-              return Promise.resolve({
+              const answer = {
                 stream: { streamId: `stream-${startLiveCalls.length}`, lastSequence: 0 },
-                nextChannel: "keep-listening",
+                nextChannel: openChannel,
                 tutor: null,
-              });
+              };
+              return startLiveGate ? startLiveGate.then(() => answer) : Promise.resolve(answer);
             },
           };
         },
@@ -142,6 +147,8 @@ beforeEach(() => {
   vi.stubGlobal("FileReader", DeterministicFileReader);
   startLiveCalls.length = 0;
   mutationObjects = 0;
+  openChannel = "keep-listening";
+  startLiveGate = null;
   latest = null;
   forceRender = null;
 });
@@ -269,6 +276,173 @@ describe("a revision that advanced while the lost request was pending", () => {
     // The next revision may open.
     await rerender(input({ reference: { sessionId: "session-1", revision: 3 } }));
     expect(startLiveCalls.at(-1)).toEqual({ sessionId: "session-1", revision: 3 });
+    expect(latest?.open).toBe(true);
+  });
+});
+
+/**
+ * Antigravity High on #147. Hands-free opens stream-1 for session-1; the server
+ * recycles; a *finalised* turn comes back tutor-lost before any interim chunk
+ * was answered lost-stream; the learner presses Restart, which opens
+ * session-2#1 while live stays enabled. The old stream id used to hold the
+ * hook — no stream opened for session-2 — and the next chunk paired stream-1
+ * with session-2, which the server answered lost, marking the new lesson lost.
+ */
+describe("restart after a finalised turn was answered lost", () => {
+  type Sent = { session: { sessionId: string; revision: number }; streamId: string };
+  const sent: Sent[] = [];
+  function appliedAnswer() {
+    return {
+      acknowledgement: { status: "applied", turnId: "turn-1", chunkId: "turn-1:1", sequence: 1, appliedSequence: 1 },
+      stream: { phase: "tracking" },
+      recognitionStatus: "transcribed",
+      event: null,
+      nextChannel: "keep-listening",
+      timing: {},
+      recitation: null,
+      tutor: null,
+    };
+  }
+  beforeEach(() => {
+    sent.length = 0;
+    ingestImpl = (payload) => {
+      sent.push(payload as Sent);
+      return Promise.resolve(appliedAnswer());
+    };
+  });
+
+  it("opens a fresh stream for the new session and never sends the old stream id with it", async () => {
+    const events: string[] = [];
+    await mount(input({ onEvent: (event) => events.push(event.type) }));
+    expect(startLiveCalls).toEqual([{ sessionId: "session-1", revision: 1 }]);
+    expect(latest?.open).toBe(true);
+    // No interim chunk was sent or answered lost: the loss arrived on the
+    // finalised turn, which this hook never sees. Restart opens session-2#1.
+    await rerender(input({ reference: { sessionId: "session-2", revision: 1 }, onEvent: (event) => events.push(event.type) }));
+
+    expect(startLiveCalls).toEqual([
+      { sessionId: "session-1", revision: 1 },
+      { sessionId: "session-2", revision: 1 },
+    ]);
+    expect(latest?.open).toBe(true);
+
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(8);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ session: { sessionId: "session-2", revision: 1 }, streamId: "stream-2" });
+    expect(sent.some((payload) => payload.streamId === "stream-1" && payload.session.sessionId === "session-2")).toBe(false);
+    expect(events).not.toContain("lost");
+    expect(latest?.open).toBe(true);
+  });
+
+  it("never pairs the old stream with the new session while the new open is pending", async () => {
+    await mount(input());
+    let releaseOpen: () => void = () => {};
+    startLiveGate = new Promise((resolve) => { releaseOpen = resolve; });
+    await rerender(input({ reference: { sessionId: "session-2", revision: 1 } }));
+    // The new stream is not bound yet, and the old one is gone.
+    expect(latest?.open).toBe(false);
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(8);
+    expect(sent).toEqual([]);
+
+    await act(async () => { releaseOpen(); });
+    await flush(6);
+    expect(latest?.open).toBe(true);
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(8);
+    expect(sent.map((payload) => [payload.session.sessionId, payload.streamId])).toEqual([["session-2", "stream-2"]]);
+  });
+
+  it("works the same on the brief/word turn path, where no interim was ever streamed", async () => {
+    // A word correction: the stream's directive refuses open chunks, so the
+    // finalised word turn is the only request — and it comes back lost.
+    openChannel = "listen-for-target-word";
+    await mount(input());
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(6);
+    expect(sent).toEqual([]);
+
+    openChannel = "keep-listening";
+    await rerender(input({ reference: { sessionId: "session-2", revision: 1 } }));
+    expect(startLiveCalls.at(-1)).toEqual({ sessionId: "session-2", revision: 1 });
+    expect(latest?.open).toBe(true);
+    expect(latest?.directive).toBe("keep-listening");
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(8);
+    expect(sent.map((payload) => [payload.session.sessionId, payload.streamId])).toEqual([["session-2", "stream-2"]]);
+  });
+
+  it("ignores a late answer from the old session's stream instead of marking the new one lost", async () => {
+    const events: string[] = [];
+    const onEvent: UseLiveRecitationStreamInput["onEvent"] = (event) => events.push(event.type);
+    await mount(input({ onEvent }));
+    let releaseOld: (value: unknown) => void = () => {};
+    ingestImpl = (payload) => {
+      sent.push(payload as Sent);
+      return new Promise((resolve) => { releaseOld = resolve; });
+    };
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(6);
+    expect(sent[0]).toMatchObject({ session: { sessionId: "session-1" }, streamId: "stream-1" });
+
+    await rerender(input({ reference: { sessionId: "session-2", revision: 1 }, onEvent }));
+    expect(latest?.open).toBe(true);
+    // The session-1 request now answers: its stream and its lesson are gone.
+    await act(async () => { releaseOld({ ...lostStreamAnswer(), tutor: { status: "lost", session: null, action: null } }); });
+    await flush(8);
+    expect(events).not.toContain("lost");
+    expect(latest?.open).toBe(true);
+    expect(startLiveCalls).toHaveLength(2);
+
+    ingestImpl = (payload) => {
+      sent.push(payload as Sent);
+      return Promise.resolve(appliedAnswer());
+    };
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(8);
+    expect(sent.at(-1)).toMatchObject({ session: { sessionId: "session-2", revision: 1 }, streamId: "stream-2" });
+  });
+
+  it("resets an abandoned live path when the session changes", async () => {
+    await mount(input());
+    ingestImpl = () => Promise.reject(new Error("network down"));
+    await act(async () => { latest?.sendInterim(chunk()); });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await flush(6);
+      await act(async () => { vi.advanceTimersByTime(500); });
+    }
+    await flush(6);
+    expect(latest?.interimAbandoned).toBe(true);
+    expect(latest?.open).toBe(false);
+    // Abandonment holds for the rest of that session…
+    await rerender(input({ reference: { sessionId: "session-1", revision: 2 } }));
+    expect(startLiveCalls).toHaveLength(1);
+
+    // …and a new session starts clean, with its own stream.
+    ingestImpl = (payload) => {
+      sent.push(payload as Sent);
+      return Promise.resolve(appliedAnswer());
+    };
+    await rerender(input({ reference: { sessionId: "session-2", revision: 1 } }));
+    expect(latest?.interimAbandoned).toBe(false);
+    expect(startLiveCalls.at(-1)).toEqual({ sessionId: "session-2", revision: 1 });
+    expect(latest?.open).toBe(true);
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(8);
+    expect(sent.at(-1)).toMatchObject({ session: { sessionId: "session-2" }, streamId: "stream-2" });
+  });
+
+  it("keeps lost-stream fail-closed for the restarted session's own revision", async () => {
+    await mount(input());
+    await rerender(input({ reference: { sessionId: "session-2", revision: 1 } }));
+    expect(latest?.open).toBe(true);
+    await loseStream();
+    expect(latest?.open).toBe(false);
+    for (let i = 0; i < 3; i += 1) await rerender();
+    expect(startLiveCalls).toHaveLength(2);
+    await rerender(input({ reference: { sessionId: "session-2", revision: 2 } }));
+    expect(startLiveCalls.at(-1)).toEqual({ sessionId: "session-2", revision: 2 });
     expect(latest?.open).toBe(true);
   });
 });
