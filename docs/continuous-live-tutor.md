@@ -147,6 +147,12 @@ uncertain line's own tail opened the next turn. Four layers now stop this:
    orchestrator's hold and the page-audio hold are tracked separately, so when
    they overlap, capture resumes only after both have ended, whichever stops
    first.
+   This also covers audio that has not started yet. Each coach sentence is
+   requested with a per-run abort signal. Superseding, disabling or unmounting
+   aborts the neural fetch. A response, blob or decode that arrives later is
+   discarded *before* playback, the composite does not fall back to the
+   browser voice, and a superseded run never loads its trusted recording. So
+   a late network answer cannot sound once capture has re-opened.
 4. **A no-speech turn is not an attempt (engine).** A trusted turn whose
    evidence is the server's own "nothing transcribed" marker (`no_transcript`
    for an ayah, `no_arabic_returned`/`transcription_failed` for a focused word)

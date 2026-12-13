@@ -109,6 +109,16 @@ export function useTutorPlaybackOrchestrator(
    * voice is never cut off by a hands-free lesson that was not speaking.
    */
   const voicingRunRef = useRef<number | null>(null);
+  /**
+   * Aborts the coach-voice request of the run in flight. Handed to the
+   * provider as `signal`, so a neural fetch, blob or decode that lands after
+   * the plan was superseded, disabled or unmounted is discarded before any
+   * audio starts — `cancel()` alone found nothing to stop while the fetch was
+   * still pending, and the late audio then played into the open microphone.
+   * Scoped to this lesson's own request: aborting it never touches another
+   * caller's voice.
+   */
+  const speechAbortRef = useRef<AbortController | null>(null);
   const latest = useRef(input);
   latest.current = input;
   /**
@@ -160,6 +170,11 @@ export function useTutorPlaybackOrchestrator(
   /** Stop anything a superseded run is still making audible. */
   const silenceSuperseded = useCallback(() => {
     stopAudio();
+    const pendingSpeech = speechAbortRef.current;
+    speechAbortRef.current = null;
+    try {
+      pendingSpeech?.abort();
+    } catch { /* already aborted */ }
     if (voicingRunRef.current === null) return;
     voicingRunRef.current = null;
     try {
@@ -180,6 +195,9 @@ export function useTutorPlaybackOrchestrator(
    * actually-audible step is a playback interval for ECHO-01.
    */
   const playTrusted = useCallback((url: string, run: number) => new Promise<boolean>((resolve) => {
+    // Checked before playback starts, not only after: a superseded run never
+    // loads or plays its recording at all.
+    if (runRef.current !== run) { resolve(false); return; }
     const audio = audioRef.current ?? new Audio();
     audioRef.current = audio;
     let settled = false;
@@ -323,7 +341,10 @@ export function useTutorPlaybackOrchestrator(
         }, SILENT_TTS_CHECK_MS);
       };
       if (runRef.current !== run) settle();
-      if (!settled) voicingRunRef.current = run;
+      if (settled) return;
+      voicingRunRef.current = run;
+      const controller = new AbortController();
+      speechAbortRef.current = controller;
       void provider.speak(
         {
           messageKey: key,
@@ -339,8 +360,10 @@ export function useTutorPlaybackOrchestrator(
             // voice. "server-neural" fetches audio; "browser" speaks it.
             if (providerId === "browser") armSilentCheck();
           },
+          signal: controller.signal,
         },
       ).then((outcome) => {
+        if (speechAbortRef.current === controller) speechAbortRef.current = null;
         if (settled) return;
         // Superseded: a newer plan cancelled this voice. Its sentence is not
         // put back on screen over the newer turn.

@@ -144,6 +144,15 @@ export type CoachSpeechEvents = {
    * every neural utterance before it begins.
    */
   onProviderAttempt?: (providerId: string) => void;
+  /**
+   * Aborts this one request. A request whose signal has aborted never starts
+   * audio: the neural fetch is aborted, and a response, blob or decode that
+   * lands afterwards is discarded *before* anything plays. The composite
+   * also stops trying further providers. The hands-free orchestrator aborts
+   * it when a plan is superseded, disabled or unmounted, so a late network
+   * answer can never sound under the re-opened microphone.
+   */
+  signal?: AbortSignal;
 };
 
 export interface CoachSpeechProvider {
@@ -420,6 +429,16 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
    */
   private audioCtx: AudioContext | null = null;
   private webSource: AudioBufferSourceNode | null = null;
+  /**
+   * Bumped by every `cancel()` (and so by every new `speak()`, which cancels
+   * first). A speak whose generation is no longer current is stale: whatever
+   * its fetch, blob or decode later returns is discarded before playback.
+   * Without this, `cancel()` during the fetch found nothing to stop — no
+   * audio existed yet — and the late response started playing anyway.
+   */
+  private generation = 0;
+  /** Aborts the fetch of the speak in flight, if any. */
+  private inflight: AbortController | null = null;
 
   constructor(
     private config: NeuralCoachSpeechConfig,
@@ -505,13 +524,32 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
       language: request.language,
       ...(request.params ? { params: request.params } : {}),
     };
+    this.cancel();
+    const generation = this.generation;
+    const external = events?.signal;
+    const stale = () => generation !== this.generation || external?.aborted === true;
+    const cancelled = (): CoachSpeechOutcome => {
+      diag.outcome = "cancelled";
+      recordDiagnostic(diag);
+      return { spoken: false, reason: "provider-unavailable" };
+    };
+    if (stale()) return cancelled();
+    const controller = new AbortController();
+    this.inflight = controller;
+    // The caller's own abort cancels this request, and only this one: a newer
+    // speak has already moved the generation on and is left alone.
+    const onExternalAbort = () => {
+      if (generation === this.generation) this.cancel();
+    };
+    external?.addEventListener("abort", onExternalAbort, { once: true });
     try {
-      this.cancel();
       const response = await this.fetchImpl(this.config.endpoint as string, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
+      if (stale()) return cancelled();
       diag.fetchStatus = response.status;
       diag.fetchOk = response.ok;
       if (!response.ok) {
@@ -520,6 +558,7 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
         return { spoken: false, reason: "provider-unavailable" };
       }
       const blob = await response.blob();
+      if (stale()) return cancelled();
       diag.blobSize = blob.size;
       // Web Audio when unlocked: no per-play gesture needed. Otherwise the
       // <audio> element path, which the autoplay policy may reject outside
@@ -528,31 +567,36 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
       if (this.audioCtx && this.audioCtx.state === "running") {
         diag.playbackPath = "web-audio";
         diag.audioCtxState = this.audioCtx.state;
-        const outcome = await this.speakViaWebAudio(blob, request, events);
+        const outcome = await this.speakViaWebAudio(blob, request, events, stale);
         diag.outcome = outcome.spoken ? "web-audio-spoken" : `web-audio-failed-${outcome.reason ?? "unknown"}`;
         recordDiagnostic(diag);
         return outcome;
       }
       diag.playbackPath = "element";
-      const outcome = await this.speakViaElement(blob, request, events);
+      const outcome = await this.speakViaElement(blob, request, events, stale);
       diag.outcome = outcome.spoken ? "element-spoken" : `element-failed-${outcome.reason ?? "unknown"}`;
       recordDiagnostic(diag);
       return outcome;
     } catch (e) {
+      if (stale()) return cancelled();
       diag.outcome = "exception";
       diag.error = e instanceof Error ? e.message : String(e);
       recordDiagnostic(diag);
       return { spoken: false, reason: "provider-unavailable" };
+    } finally {
+      external?.removeEventListener("abort", onExternalAbort);
+      if (this.inflight === controller) this.inflight = null;
     }
   }
 
   private speakViaWebAudio(
     blob: Blob,
     request: CoachSpeechRequest,
-    events?: CoachSpeechEvents,
+    events: CoachSpeechEvents | undefined,
+    stale: () => boolean,
   ): Promise<CoachSpeechOutcome> {
     const ctx = this.audioCtx;
-    if (!ctx) return Promise.resolve({ spoken: false, reason: "provider-unavailable" });
+    if (!ctx || stale()) return Promise.resolve({ spoken: false, reason: "provider-unavailable" });
     return new Promise<CoachSpeechOutcome>((resolve) => {
       this.pending.add(resolve);
       const settle = (outcome: CoachSpeechOutcome) => {
@@ -573,6 +617,12 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
           const arrayBuffer = await blob.arrayBuffer();
           const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
           if (!this.pending.has(resolve)) return;
+          // Checked before start, not after: a decode that finishes after the
+          // plan was superseded must not begin sounding at all.
+          if (stale()) {
+            settle({ spoken: false, reason: "provider-unavailable" });
+            return;
+          }
           const source = ctx.createBufferSource();
           source.buffer = audioBuffer;
           source.connect(ctx.destination);
@@ -593,8 +643,10 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
   private speakViaElement(
     blob: Blob,
     request: CoachSpeechRequest,
-    events?: CoachSpeechEvents,
+    events: CoachSpeechEvents | undefined,
+    stale: () => boolean,
   ): Promise<CoachSpeechOutcome> {
+    if (stale()) return Promise.resolve({ spoken: false, reason: "provider-unavailable" });
     const audio = this.createAudio();
     const url = URL.createObjectURL(blob);
     this.current = audio;
@@ -624,6 +676,12 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
   }
 
   cancel(): void {
+    this.generation += 1;
+    const inflight = this.inflight;
+    this.inflight = null;
+    try {
+      inflight?.abort();
+    } catch { /* already aborted */ }
     this.pending.forEach((resolve) => resolve({ spoken: false, reason: "provider-unavailable" }));
     this.pending.clear();
     try {
@@ -689,6 +747,13 @@ export function createCoachSpeechProvider(options: CompositeCoachSpeechOptions =
     new ServerNeuralCoachSpeechProvider(options.neural ?? { enabled: false }),
     new BrowserCoachSpeechProvider({ synthesis: options.synthesis, resolveText: options.resolveText }),
   ];
+  /**
+   * Bumped by `cancel()`. A speak cancelled mid-attempt does not fall through
+   * to the next provider: the neural voice reports a cancelled fetch as
+   * not-spoken, and without this the browser voice would then read the
+   * superseded sentence aloud under the re-opened microphone.
+   */
+  let generation = 0;
   return {
     id: "composite",
     async canSpeak(language: SupportedLanguageCode): Promise<boolean> {
@@ -698,18 +763,25 @@ export function createCoachSpeechProvider(options: CompositeCoachSpeechOptions =
       return false;
     },
     async speak(request: CoachSpeechRequest, events?: CoachSpeechEvents): Promise<CoachSpeechOutcome> {
+      const started = generation;
+      const stale = () => started !== generation || events?.signal?.aborted === true;
       for (const provider of providers) {
+        if (stale()) break;
         if (!(await provider.canSpeak(request.language))) continue;
+        if (stale()) break;
         events?.onProviderAttempt?.(provider.id);
         const outcome = await provider.speak(request, events);
+        if (stale()) return outcome.spoken ? outcome : { spoken: false, reason: "provider-unavailable" };
         // A provider that claimed availability but failed at speak time
         // (network blip, voice vanished) yields to the next one — except a
         // refusal, which is a policy decision, not an outage.
         if (outcome.spoken || outcome.reason === "not-speakable" || outcome.reason === "muted") return outcome;
       }
+      if (stale()) return { spoken: false, reason: "provider-unavailable" };
       return { spoken: false, reason: "no-voice" };
     },
     cancel(): void {
+      generation += 1;
       for (const provider of providers) {
         try {
           provider.cancel();
