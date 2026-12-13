@@ -225,6 +225,80 @@ Every live checkpoint, correction and diagnostics event now also carries
 text, secrets or identity can enter these records: they are built from typed
 numbers, closed enums and token-shaped IDs only.
 
+### Ground-truth labels and the pilot report (word-position pilot, Slice 3)
+
+Staff-only and report-only. Nothing in the app, the router or a learner
+response reads labels or the report; ordinary sessions are unaffected.
+
+**Labels** (`livePilotLabels.ts`, schema `quran.validation.live-labels.v1`) are
+a staff member's independent judgement of each sample — one capture turn —
+never read back from the server:
+
+```json
+{
+  "schema": "quran.validation.live-labels.v1",
+  "runId": "run_…",
+  "labels": [{
+    "labelId": "lbl-1", "sampleId": "step-01", "attemptId": "<turnId>",
+    "truth": "omission", "wordIndex": 3,
+    "labelSource": "scripted-protocol",
+    "asOf": { "boundary": "chunk", "sequence": 4 },
+    "expectedPosition": { "surah": 1, "ayah": 2, "wordIndex": 3 }
+  }]
+}
+```
+
+- `truth`: `correct`, `omission` or `uncertain-other`. `wordIndex` (1-based)
+  is required for `omission`, forbidden for `correct`, optional otherwise.
+- `labelSource`: `scripted-protocol`, `live-observer` or
+  `post-session-review` — there is deliberately no server source.
+- `asOf`: `{ "boundary": "turn-end" }` or `{ "boundary": "chunk", "sequence": n }`.
+  For a chunk boundary, evidence with a later stream sequence is ignored, and
+  evidence without a sequence (VAD, capture, diagnostics) counts only if it
+  precedes that side's first later-sequence record. Joins use the same cut:
+  a turn whose only records come after the chunk is excluded, not scored.
+- `expectedPosition`: where the server's held position should be at `asOf`.
+
+Strict runtime allowlist: any other key (notes, transcripts, the word's
+Quran text, audio, hashes, names) rejects that label. Rejections list field
+names and reason codes only, never values. A file naming another run is
+rejected outright.
+
+**Report** (`livePilotReport.ts`, schema `quran.validation.live-pilot-report.v1`):
+
+```bash
+pnpm report:live-pilot quran-validation-bundle-run_….json labels.json [out-dir]
+```
+
+It joins labels by run and turn ID (`attemptId`; interim chunk traces by
+`<turnId>:<n>`) to the Slice 1 server records (stage timing,
+acknowledgements, checkpoints, corrections, diagnostics) and the Slice 2
+browser events (interruption, VAD, capture, stream), and reports:
+
+- truth × system-outcome confusion counts (`interrupted-at-word`,
+  `interrupted-elsewhere`, `abstained`, `no-interruption`) with denominators;
+- computed outcomes: omission recall, missed omission, false interruption,
+  wrong-word interruption, abstention rates. An abstention on an omission is
+  a missed live interruption for recall and is still reported as an
+  abstention — never a pronunciation verdict. `uncertain-other` is reported
+  but never scored;
+- incorrect advance past a labelled omission, as a separate safety outcome;
+- position match at the as-of point (`exact`, `same-ayah-behind`,
+  `same-ayah-ahead`, `different-ayah`, `no-server-position`);
+- timing, stream and ECHO-01 coverage, and per-stage missing-evidence counts.
+  Browser playback counts as an interruption's ECHO-01 evidence only if it
+  starts in that interruption's interval, which ends at the next microphone
+  reopen, turn opening or interruption, or after 30 s — and, for a `chunk`
+  label, before the same as-of browser boundary used for the turn's own
+  browser events, so playback after the labelled chunk cannot count;
+- warnings: labels without server evidence (excluded from every rate),
+  rejected labels, a missing or other-run browser log, and every rate whose
+  denominator is zero (reported as null, never 0 %).
+
+Every value read from the evidence goes through a typed accessor (number,
+integer, closed enum or token-shaped ID), so audio, transcripts, Quran text,
+secrets, identity and hashes cannot reach the report.
+
 ### Persisted ledger files
 
 The server ledger also survives a server restart. Ledger mutations
