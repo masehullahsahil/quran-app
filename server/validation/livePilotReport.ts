@@ -262,11 +262,47 @@ function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
 
 /* ------------------------------------------------------------- the join */
 
-/** Within the label's boundary: events without a sequence are turn-level and kept. */
-function withinBoundary(event: Event, label: LivePilotLabel): boolean {
-  if (label.asOf.boundary === "turn-end") return true;
-  const sequence = int(event.details.sequence);
-  return sequence === null || sequence <= label.asOf.sequence;
+/**
+ * One side's (server or browser) evidence for a turn, cut at the label's
+ * as-of point. For a `chunk` boundary an event with a stream sequence is kept
+ * when it is at or before that sequence; an event without one (VAD, capture)
+ * is kept only when it precedes the turn's first later-sequence event on the
+ * same clock. Joins and every outcome use only this bounded evidence, so a
+ * later chunk can never score an earlier one.
+ */
+function boundedTurnEvents(turnEvents: Event[], label: LivePilotLabel): Event[] {
+  if (label.asOf.boundary === "turn-end") return turnEvents;
+  const cutoff = label.asOf.sequence;
+  let laterAt = Number.POSITIVE_INFINITY;
+  for (const event of turnEvents) {
+    const sequence = int(event.details.sequence);
+    if (sequence !== null && sequence > cutoff && event.t < laterAt) laterAt = event.t;
+  }
+  return turnEvents.filter((event) => {
+    const sequence = int(event.details.sequence);
+    return sequence !== null ? sequence <= cutoff : event.t < laterAt;
+  });
+}
+
+/**
+ * How long after an interruption browser playback may start and still count
+ * as that interruption's ECHO-01 evidence, at most. The interval also ends at
+ * the next microphone reopen, turn opening or interruption, whichever is first.
+ */
+export const ECHO_PLAYBACK_WINDOW_MS = 30_000;
+
+/** The end of an interruption's playback interval, on the browser clock. */
+function interruptionIntervalEnd(interruption: Event, client: Event[]): number {
+  let end = interruption.t + ECHO_PLAYBACK_WINDOW_MS;
+  for (const event of client) {
+    if (event === interruption || event.t < interruption.t || event.t >= end) continue;
+    const closes =
+      event.type === "mic.reopened" ||
+      event.type === "tutor.interrupted" ||
+      (event.type === "client.event" && event.details.kind === "vad.turnOpened" && event.attemptId !== interruption.attemptId);
+    if (closes) end = event.t;
+  }
+  return end;
 }
 
 function isAbstention(diagnostics: Event): boolean {
@@ -287,17 +323,17 @@ function positionMatch(expected: LivePilotPosition, server: LivePilotPosition | 
 function sampleRow(label: LivePilotLabel, server: Event[], client: Event[], playbackStarts: Event[]): LivePilotSampleRow {
   const turn = label.attemptId;
   const chunkPrefix = `${turn}:`;
-  const serverEvents = server.filter((event) => event.attemptId === turn && withinBoundary(event, label));
-  const clientEvents = client.filter(
-    (event) =>
-      event.attemptId !== null &&
-      (event.attemptId === turn || event.attemptId.startsWith(chunkPrefix)) &&
-      withinBoundary(event, label),
+  const serverEvents = boundedTurnEvents(server.filter((event) => event.attemptId === turn), label);
+  const clientEvents = boundedTurnEvents(
+    client.filter(
+      (event) => event.attemptId !== null && (event.attemptId === turn || event.attemptId.startsWith(chunkPrefix)),
+    ),
+    label,
   );
-  const joinedServer = server.some((event) => event.attemptId === turn);
-  const joinedClient = client.some(
-    (event) => event.attemptId !== null && (event.attemptId === turn || event.attemptId.startsWith(chunkPrefix)),
-  );
+  // Joined only by evidence inside the boundary: a turn whose only records
+  // come after the as-of chunk is excluded, not scored as "no interruption".
+  const joinedServer = serverEvents.length > 0;
+  const joinedClient = clientEvents.length > 0;
 
   const stageTimings = serverEvents.filter((event) => event.type === "live.stage-timing");
   const checkpoints = serverEvents.filter((event) => event.type === "position.checkpoint");
@@ -337,6 +373,7 @@ function sampleRow(label: LivePilotLabel, server: Event[], client: Event[], play
   const interruptions = clientEvents.filter((event) => event.type === "tutor.interrupted");
   const firstInterruption = interruptions[0];
   const responseToCaptureClosedMs = num(firstInterruption?.details.responseToCaptureClosedMs);
+  const intervalEnd = firstInterruption ? interruptionIntervalEnd(firstInterruption, client) : null;
 
   const kinds = new Set(
     clientEvents.filter((event) => event.type === "client.event").map((event) => token(event.details.kind)),
@@ -355,8 +392,11 @@ function sampleRow(label: LivePilotLabel, server: Event[], client: Event[], play
     if (checkpoints.length === 0) missingStages.push("server.position-checkpoint");
   }
   if (!kinds.has("vad.turnOpened")) missingStages.push("client.vad-turn-opened");
-  if (!kinds.has("vad.turnEnded") && interruptions.length === 0) missingStages.push("client.vad-turn-ended");
-  if (!kinds.has("capture.turnSettled")) missingStages.push("client.capture-settled");
+  // Turn-end stages are only expected of a sample that runs to the turn end.
+  if (label.asOf.boundary === "turn-end") {
+    if (!kinds.has("vad.turnEnded") && interruptions.length === 0) missingStages.push("client.vad-turn-ended");
+    if (!kinds.has("capture.turnSettled")) missingStages.push("client.capture-settled");
+  }
   if (!interimSubmitted) missingStages.push("client.interim-submission");
   if (interrupted && interruptions.length === 0) missingStages.push("client.tutor-interrupted");
   if (firstInterruption) {
@@ -393,7 +433,8 @@ function sampleRow(label: LivePilotLabel, server: Event[], client: Event[], play
     clientInterrupted: firstInterruption !== undefined,
     playbackDirective: corrections.some((event) => asRecord(event.details.playbackDirective) !== null),
     clientPlaybackAfterInterruption:
-      firstInterruption !== undefined && playbackStarts.some((event) => event.t >= firstInterruption.t),
+      intervalEnd !== null &&
+      playbackStarts.some((event) => event.t >= firstInterruption!.t && event.t < intervalEnd),
     missingStages,
   };
 }

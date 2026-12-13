@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LIVE_PILOT_LABELS_SCHEMA, parseLivePilotLabels, type LivePilotLabelSet } from "./livePilotLabels";
-import { buildLivePilotReport, renderLivePilotMarkdown, type LivePilotReport } from "./livePilotReport";
+import { ECHO_PLAYBACK_WINDOW_MS, buildLivePilotReport, renderLivePilotMarkdown, type LivePilotReport } from "./livePilotReport";
 
 const RUN_ID = "run_aaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER_RUN = "run_bbbbbbbbbbbbbbbbbbbbbbbb";
@@ -431,5 +431,124 @@ describe("ordinary sessions", () => {
     };
     for (const dir of ["client/src", "server", "shared"]) walk(path.join(root, dir));
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("chunk as-of cutoff on joins (Codex P2)", () => {
+  function run(build: (s: ReturnType<typeof builder>["add"], c: ReturnType<typeof builder>["add"]) => void) {
+    const server = builder(SERVER_BASE);
+    const client = builder(SERVER_BASE + 50);
+    build(server.add, client.add);
+    return {
+      server: { runId: RUN_ID, ledger: { runId: RUN_ID, events: server.events } },
+      client: { runId: RUN_ID, events: client.events },
+    };
+  }
+  const chunkLabel = (sequence: number) =>
+    lbl("K", "turn-K", "omission", 3, 3, { asOf: { boundary: "chunk", sequence } });
+
+  it("does not join a turn whose only evidence comes after the as-of chunk", () => {
+    const evidence = run((s, c) => {
+      s("live.stage-timing", "turn-K", stageTiming(3), 1_000);
+      s("correction.decided", "turn-K", correction(3, 3), 1_001);
+      c("attempt.lifecycle", "turn-K:3", { stage: "submission.started", path: "interim", sequence: 3 }, 900);
+      c("tutor.interrupted", "turn-K", { sequence: 3, responseReceivedAtMs: 1, captureClosedAtMs: 2 }, 1_100);
+      c("client.event", "turn-K", { kind: "capture.turnSettled", settledBy: "recorder-stop" }, 1_200);
+    });
+    const report = buildLivePilotReport(labels([chunkLabel(1)]), evidence, NOW)!;
+    expect(report.rows[0]).toMatchObject({ joinedServer: false, joinedClient: false, systemOutcome: null, missedOmission: false });
+    expect(report.samples.excludedNoServer).toBe(1);
+    expect(report.outcomes.missedOmission).toEqual({ numerator: 0, denominator: 0, rate: null });
+    // The same evidence scores a label whose boundary includes it.
+    const later = buildLivePilotReport(labels([chunkLabel(3)]), evidence, NOW)!;
+    expect(later.rows[0]).toMatchObject({ joinedServer: true, systemOutcome: "interrupted-at-word" });
+  });
+
+  it("drops sequence-less evidence recorded after a later chunk", () => {
+    const evidence = run((s, c) => {
+      s("live.stage-timing", "turn-K", stageTiming(1), 1_000);
+      s("position.checkpoint", "turn-K", checkpoint(1, 3), 1_001);
+      s("live.stage-timing", "turn-K", stageTiming(2), 2_000);
+      // No sequence, and after chunk 2: not evidence as of chunk 1.
+      s("attempt.diagnostics", "turn-K", { route: "live", acoustic: { evaluatorStatus: "abstained" }, decision: { shouldAdvance: true } }, 2_500);
+      c("client.event", "turn-K", { kind: "vad.turnOpened", scope: "ayah" }, 500);
+      c("attempt.lifecycle", "turn-K:1", { stage: "submission.started", path: "interim", sequence: 1 }, 900);
+      c("attempt.lifecycle", "turn-K:2", { stage: "submission.started", path: "interim", sequence: 2 }, 1_900);
+      c("client.event", "turn-K", { kind: "vad.turnEnded", vadEndReason: "silence" }, 2_400);
+      c("client.event", "turn-K", { kind: "capture.turnSettled", settledBy: "recorder-stop" }, 2_450);
+    });
+    const [row] = buildLivePilotReport(labels([chunkLabel(1)]), evidence, NOW)!.rows;
+    expect(row).toMatchObject({
+      joinedServer: true,
+      joinedClient: true,
+      systemOutcome: "no-interruption",
+      abstained: false,
+      incorrectAdvance: false,
+      acknowledgementStatuses: { applied: 1 },
+      serverTotalMs: 301,
+    });
+    // VAD opened before chunk 1 is kept; turn-end stages are not expected of a chunk sample.
+    expect(row.missingStages).toEqual([]);
+
+    const [whole] = buildLivePilotReport(labels([lbl("W", "turn-K", "omission", 3, 3)]), evidence, NOW)!.rows;
+    expect(whole).toMatchObject({ systemOutcome: "abstained", incorrectAdvance: true, acknowledgementStatuses: { applied: 2 } });
+  });
+});
+
+describe("ECHO playback bounded to its interruption (Codex P2)", () => {
+  function echoRun(extra: (c: ReturnType<typeof builder>["add"]) => void) {
+    const server = builder(SERVER_BASE);
+    const client = builder(SERVER_BASE + 50);
+    for (const [turn, at] of [["turn-P", 1_000], ["turn-Q", 10_000]] as const) {
+      server.add("live.stage-timing", turn, stageTiming(1), at);
+      server.add("correction.decided", turn, correction(1, 3), at + 1);
+      client.add("client.event", turn, { kind: "vad.turnOpened", scope: "ayah" }, at - 500);
+      client.add("tutor.interrupted", turn, { sequence: 1, responseReceivedAtMs: 1, captureClosedAtMs: 2 }, at + 100);
+    }
+    extra(client.add);
+    return {
+      server: { runId: RUN_ID, ledger: { runId: RUN_ID, events: server.events } },
+      client: { runId: RUN_ID, events: client.events },
+    };
+  }
+  const echoLabels = () => labels([lbl("P", "turn-P", "omission", 3, 3), lbl("Q", "turn-Q", "omission", 3, 3)]);
+  const credited = (report: LivePilotReport) =>
+    report.rows.filter((row) => row.clientPlaybackAfterInterruption).map((row) => row.attemptId);
+
+  it("credits playback only to the interruption whose interval it starts in", () => {
+    // One playback, after turn-Q's interruption: it belongs to Q, not to P.
+    const report = buildLivePilotReport(echoLabels(), echoRun((c) => {
+      c("playback.started", null, { playbackSource: "qari" }, 10_400);
+    }), NOW)!;
+    expect(credited(report)).toEqual(["turn-Q"]);
+    expect(report.coverage.echo.interruptionsWithClientPlaybackAfter).toEqual({ numerator: 1, denominator: 2, rate: 0.5 });
+  });
+
+  it("ends the interval at the microphone reopening", () => {
+    const report = buildLivePilotReport(echoLabels(), echoRun((c) => {
+      c("mic.reopened", null, { scope: "word" }, 1_300);
+      c("playback.started", null, { playbackSource: "tutor" }, 1_600);
+    }), NOW)!;
+    expect(credited(report)).toEqual([]);
+  });
+
+  it("caps the interval when nothing else closes it", () => {
+    const server = builder(SERVER_BASE);
+    const client = builder(SERVER_BASE + 50);
+    server.add("live.stage-timing", "turn-P", stageTiming(1), 1_000);
+    server.add("correction.decided", "turn-P", correction(1, 3), 1_001);
+    client.add("tutor.interrupted", "turn-P", { sequence: 1 }, 1_100);
+    client.add("playback.started", null, { playbackSource: "qari" }, 1_100 + ECHO_PLAYBACK_WINDOW_MS + 1);
+    const evidence = { server: { runId: RUN_ID, ledger: { runId: RUN_ID, events: server.events } }, client: { runId: RUN_ID, events: client.events } };
+    const report = buildLivePilotReport(labels([lbl("P", "turn-P", "omission", 3, 3)]), evidence, NOW)!;
+    expect(report.rows[0].clientPlaybackAfterInterruption).toBe(false);
+  });
+
+  it("still credits playback inside the interval", () => {
+    const report = buildLivePilotReport(echoLabels(), echoRun((c) => {
+      c("playback.started", null, { playbackSource: "qari" }, 1_500);
+      c("mic.reopened", null, { scope: "word" }, 2_500);
+    }), NOW)!;
+    expect(credited(report)).toEqual(["turn-P"]);
   });
 });

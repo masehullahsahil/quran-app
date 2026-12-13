@@ -252,8 +252,11 @@ never read back from the server:
   is required for `omission`, forbidden for `correct`, optional otherwise.
 - `labelSource`: `scripted-protocol`, `live-observer` or
   `post-session-review` — there is deliberately no server source.
-- `asOf`: `{ "boundary": "turn-end" }` or `{ "boundary": "chunk", "sequence": n }`;
-  evidence after that stream sequence is ignored for the label.
+- `asOf`: `{ "boundary": "turn-end" }` or `{ "boundary": "chunk", "sequence": n }`.
+  For a chunk boundary, evidence with a later stream sequence is ignored, and
+  evidence without a sequence (VAD, capture, diagnostics) counts only if it
+  precedes that side's first later-sequence record. Joins use the same cut:
+  a turn whose only records come after the chunk is excluded, not scored.
 - `expectedPosition`: where the server's held position should be at `asOf`.
 
 Strict runtime allowlist: any other key (notes, transcripts, the word's
@@ -282,7 +285,10 @@ browser events (interruption, VAD, capture, stream), and reports:
 - incorrect advance past a labelled omission, as a separate safety outcome;
 - position match at the as-of point (`exact`, `same-ayah-behind`,
   `same-ayah-ahead`, `different-ayah`, `no-server-position`);
-- timing, stream and ECHO-01 coverage, and per-stage missing-evidence counts;
+- timing, stream and ECHO-01 coverage, and per-stage missing-evidence counts.
+  Browser playback counts as an interruption's ECHO-01 evidence only if it
+  starts in that interruption's interval, which ends at the next microphone
+  reopen, turn opening or interruption, or after 30 s;
 - warnings: labels without server evidence (excluded from every rate),
   rejected labels, a missing or other-run browser log, and every rate whose
   denominator is zero (reported as null, never 0 %).
