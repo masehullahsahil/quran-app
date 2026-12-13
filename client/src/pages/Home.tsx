@@ -86,7 +86,7 @@ import {
   selectPlaceReasonKey,
 } from "@/lib/attemptFailureMessage";
 import { createFinalAttemptTrace } from "@/lib/validationCapture";
-import { handsFreePlanFor, type HandsFreePlan } from "@/lib/handsFreePlan";
+import { HANDS_FREE_TIMING, handsFreePlanFor, type HandsFreePlan } from "@/lib/handsFreePlan";
 import { createCoachSpeechProvider, getLastNeuralDiagnostic, type CoachSpeechProvider, type CoachSpeechTextResolver, type NeuralDiagnostic } from "@/lib/coachSpeechProvider";
 import { interruptHandoff, interruptsCapture, type LiveTutorServerEvent } from "@/lib/tutorLiveTransport";
 import { useLiveRecitationStream, type LiveAnswerMeta } from "@/hooks/useLiveRecitationStream";
@@ -1837,6 +1837,40 @@ export default function Home() {
     enabled: handsFreeRunnable,
     onInstrument: validationWiring.instrumentPlayback,
   });
+
+  /**
+   * Page audio during a hands-free lesson.
+   *
+   * The reciter and word buttons stay on screen while the microphone is open,
+   * and what they play is the Quran itself. Recorded as the learner's turn, a
+   * recording would be a perfect recitation the learner never made. So while
+   * any page audio is loading or playing, capture is held exactly as it is for
+   * the teacher's own steps; when it stops, the echo drain applies and the
+   * microphone re-opens in the scope the current turn already named.
+   */
+  const pageAudioActive = isPlaying || wordRecording.playingSrc !== null || wordRecording.loadingSrc !== null;
+  const pageAudioResume = handsFreePlan && !handsFreePlan.terminal ? handsFreePlan.resume : null;
+  const pageAudioResumeRef = useRef(pageAudioResume);
+  pageAudioResumeRef.current = pageAudioResume;
+  const pageAudioHeldRef = useRef(false);
+  useEffect(() => {
+    if (handsFreeOn && pageAudioActive) {
+      pageAudioHeldRef.current = true;
+      continuousRef.current.setPageAudio(true);
+      return;
+    }
+    if (!pageAudioHeldRef.current) return;
+    pageAudioHeldRef.current = false;
+    continuousRef.current.setPageAudio(false);
+    if (!handsFreeOn) return;
+    const timer = setTimeout(() => {
+      const scope = pageAudioResumeRef.current;
+      // `listen` itself refuses while paused, lost, checking, or with a turn
+      // already open, so a plan that re-opened first is not doubled.
+      if (scope) continuousRef.current.listen(scope);
+    }, HANDS_FREE_TIMING.resumeDelayMs);
+    return () => clearTimeout(timer);
+  }, [handsFreeOn, pageAudioActive]);
 
   /**
    * Codex's live tracking (#61), wired.

@@ -100,6 +100,40 @@ progress or a correction. The response includes capture, recognition,
 confirmation, and Tutor-action timestamps for future latency measurement, but
 no raw transcript or audio is logged.
 
+## Silence, echo, and turns with no learner speech
+
+Real-device testing on 2026-12-12 found that, after an ayah advance, the app
+said "I couldn't match that to this ayah confidently" while the learner was
+silent. The cause was the app hearing itself: the microphone re-opened 350ms
+after the teacher's "Good, continue", the detector's noise floor had not been
+learning during playback (it is gated), and the tail of that sentence — speaker
+output latency, echo, or a synthesiser reporting `onend` early — opened a
+learner turn. The turn held no learner speech, came back uncertain, and the
+uncertain line's own tail opened the next turn. Four layers now stop this:
+
+1. **Echo drain (capture).** For `postPlaybackWindowMs` after any app playback
+   ends, a new turn starts recording at once but keeps the detector gated.
+   Sound that dies away within `postPlaybackEchoMaxMs` and is followed by
+   `postPlaybackQuietMs` of quiet is the tail and is dropped. Sound that goes on
+   longer is the learner answering straight away; every frame since it began is
+   replayed into the detector, so nothing is clipped.
+2. **No speech, no submission (capture).** Silence and the safety cap already
+   required detected speech; a manual close now requires it too.
+3. **Superseded audio is silenced (playback).** A newer plan, or disabling,
+   cancels a sentence or recording the previous plan is still playing before
+   the microphone can re-open. Page audio started from the reciter or word
+   buttons during a hands-free lesson holds capture the same way.
+4. **A no-speech turn is not an attempt (engine).** A trusted turn whose
+   evidence is the server's own "nothing transcribed" marker (`no_transcript`
+   for an ayah, `no_arabic_returned`/`transcription_failed` for a focused word)
+   becomes a quiet `listen` with reason `no-learner-speech`: nothing is spoken,
+   `attemptsOnCurrentAyah` is unchanged, the phase, correction and position are
+   unchanged, and the microphone re-opens in the same scope. A turn with some
+   heard words keeps the existing `hold-uncertain` handling.
+
+Uncertain evidence never advances position: only a validated `ayah_completed`
+moves the ayah. No correction threshold or alignment rule changed.
+
 ## Current limitations
 
 This PR supplies the shared/server contract and deterministic orchestration;

@@ -22,12 +22,14 @@ import {
   armVoiceActivity,
   createVoiceActivityState,
   disarmVoiceActivity,
+  enterThreshold,
   frameLevel,
   observeAudioLevel,
   VOICE_ACTIVITY_DEFAULTS,
   type VoiceActivityConfig,
   type VoiceActivityEvent,
   type VoiceActivityPhase,
+  type VoiceActivitySample,
   type VoiceActivityState,
 } from "@/lib/voiceActivity";
 
@@ -57,14 +59,35 @@ export type VoiceActivityController = {
   level: number;
   /** Attach to a stream. Safe to call repeatedly with the same stream. */
   attach: (stream: MediaStream) => boolean;
-  /** Start a turn under this configuration. */
-  arm: (config?: VoiceActivityConfig) => void;
+  /**
+   * Start a turn under this configuration. `replay` feeds frames already
+   * measured (by `awaitQuiet`) to the new turn first, in order.
+   */
+  arm: (config?: VoiceActivityConfig, replay?: VoiceActivitySample[]) => void;
   /** End collection without producing an event. */
   disarm: () => void;
   /** True stops frames reaching the detector; false lets them through. */
   setGated: (gated: boolean) => void;
   /** Release the context and the analyser. */
   release: () => void;
+  /** The detector's current state, for a caller's own fail-closed checks. */
+  snapshot: () => VoiceActivityState;
+  /**
+   * Wait out the app's own echo before a turn is armed.
+   *
+   * Samples the analyser without feeding the detector. Settles `"quiet"` once
+   * the level has stayed at or below the speech-on threshold that a turn
+   * armed under `config` would use for `quietMs` in a row: whatever was loud
+   * before that was a short tail of the app's own audio, and is dropped.
+   * Settles `"speech"` once `echoMaxMs` of voiced frames are measured — longer than
+   * a playback tail lasts, so it is the learner — and hands back every frame
+   * since that sound began, so arming with them loses none of it. Settles
+   * `"cap"` after `capMs` regardless. A cancelled wait never calls back.
+   */
+  awaitQuiet: (
+    options: { config: VoiceActivityConfig; quietMs: number; echoMaxMs: number; capMs: number },
+    onSettled: (settledBy: "quiet" | "speech" | "cap", replay: VoiceActivitySample[]) => void,
+  ) => () => void;
 };
 
 export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityController {
@@ -151,10 +174,23 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     }
   }, []);
 
-  const arm = useCallback((config: VoiceActivityConfig = VOICE_ACTIVITY_DEFAULTS) => {
+  const arm = useCallback((config: VoiceActivityConfig = VOICE_ACTIVITY_DEFAULTS, replay: VoiceActivitySample[] = []) => {
     stateRef.current = armVoiceActivity(stateRef.current, config);
     phaseRef.current = stateRef.current.phase;
     setPhase(stateRef.current.phase);
+    for (const sample of replay) {
+      // A finalising event during replay closes the turn; nothing after it
+      // belongs to this one.
+      if (stateRef.current.phase === "idle" || stateRef.current.phase === "ended") break;
+      const step = observeAudioLevel(stateRef.current, sample);
+      stateRef.current = step.state;
+      if (step.state.phase !== phaseRef.current) {
+        phaseRef.current = step.state.phase;
+        setPhase(step.state.phase);
+      }
+      for (const event of step.events) onEventRef.current(event, step.state);
+    }
+    if (stateRef.current.phase === "idle" || stateRef.current.phase === "ended") return;
     startTimer(config.frameMs);
   }, [startTimer]);
 
@@ -190,9 +226,72 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     setLevel(0);
   }, [stopTimer]);
 
+  const snapshot = useCallback(() => stateRef.current, []);
+
+  const awaitQuiet = useCallback((
+    options: { config: VoiceActivityConfig; quietMs: number; echoMaxMs: number; capMs: number },
+    onSettled: (settledBy: "quiet" | "speech" | "cap", replay: VoiceActivitySample[]) => void,
+  ) => {
+    // The threshold the turn about to be armed would use, so "quiet" here
+    // means exactly "would not be heard as speech there".
+    const threshold = enterThreshold(armVoiceActivity(stateRef.current, options.config));
+    const startedAt = now();
+    const frames: VoiceActivitySample[] = [];
+    let quietSince: number | null = null;
+    let loudSince: number | null = null;
+    let lastAt: number | null = null;
+    /** Voiced time measured, not wall time since the sound began. */
+    let loudMs = 0;
+    let done = false;
+    const finish = (settledBy: "quiet" | "speech" | "cap", replay: VoiceActivitySample[]) => {
+      done = true;
+      clearInterval(timer);
+      onSettled(settledBy, replay);
+    };
+    const timer = setInterval(() => {
+      if (done) return;
+      const analyser = analyserRef.current;
+      const buffer = bufferRef.current;
+      const at = now();
+      if (analyser && buffer) {
+        analyser.getByteTimeDomainData(buffer);
+        const measured = frameLevel(buffer);
+        setLevel(measured);
+        frames.push({ level: measured, atMs: at });
+        const gap = lastAt === null
+          ? options.config.frameMs
+          : Math.min(Math.max(at - lastAt, 0), options.config.maxFrameGapMs);
+        lastAt = at;
+        if (measured <= threshold) {
+          if (quietSince === null) quietSince = at;
+        } else {
+          quietSince = null;
+          if (loudSince === null) loudSince = at;
+          loudMs += gap;
+        }
+      }
+      if (quietSince !== null && at - quietSince >= options.quietMs) {
+        // The room is quiet: whatever sounded before was the tail.
+        finish("quiet", []);
+        return;
+      }
+      if (loudSince !== null && loudMs >= options.echoMaxMs) {
+        const from = loudSince;
+        finish("speech", frames.filter((frame) => frame.atMs >= from));
+        return;
+      }
+      if (at - startedAt >= options.capMs) finish("cap", []);
+    }, Math.max(10, options.config.frameMs));
+    return () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+    };
+  }, []);
+
   useEffect(() => release, [release]);
 
-  return { supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release };
+  return { supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, awaitQuiet };
 }
 
 function now(): number {

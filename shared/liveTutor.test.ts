@@ -533,3 +533,128 @@ describe("tutor/evaluator agreement invariant", () => {
     }
   });
 });
+
+describe("a turn with no learner speech is not an attempt", () => {
+  function silentAyahEvidence(session: LiveTutorSession): TutorRecitationEvidence {
+    return {
+      scope: "ayah",
+      surah: session.surah,
+      ayah: session.ayah,
+      verseFollowing: follow({
+        currentAyah: session.ayah,
+        expectedWordIndex: session.expectedWordIndex,
+        lastCompletedAyah: session.lastCompletedAyah,
+        state: "uncertain",
+        // verseFollowing's stay() counts it; the engine must not.
+        attemptsOnCurrentAyah: session.attemptsOnCurrentAyah + 1,
+        evidence: "none",
+        nextAyah: session.ayah + 1,
+        correctionFocus: null,
+        reason: "no_transcript",
+      }),
+      correctionSession: null,
+      focusedWordResult: null,
+    };
+  }
+
+  it("keeps listening quietly after an ayah advance: no uncertainty, no attempt, no move", () => {
+    const advanced = applyLiveTutorEvent(started(), { type: "recitation", evidence: completedAyahEvidence() }).session;
+    expect(advanced).toMatchObject({ ayah: 3, lastCompletedAyah: 2, attemptsOnCurrentAyah: 0 });
+
+    const silent = applyLiveTutorEvent(advanced, { type: "recitation", evidence: silentAyahEvidence(advanced) });
+    expect(silent.accepted).toBe(true);
+    expect(silent.action).toMatchObject({
+      kind: "listen",
+      reason: "no-learner-speech",
+      evidence: "none",
+      canAdvance: false,
+      nextChannel: "keep-listening",
+    });
+    expect(silent.session).toMatchObject({
+      ayah: 3,
+      lastCompletedAyah: 2,
+      attemptsOnCurrentAyah: 0,
+      phase: advanced.phase,
+      lastTutorAction: advanced.lastTutorAction,
+    });
+    expect(silent.session.revision).toBe(advanced.revision + 1);
+
+    // Repeated silence never accumulates into anything either.
+    const again = applyLiveTutorEvent(silent.session, { type: "recitation", evidence: silentAyahEvidence(silent.session) });
+    expect(again.action).toMatchObject({ kind: "listen", reason: "no-learner-speech" });
+    expect(again.session).toMatchObject({ ayah: 3, attemptsOnCurrentAyah: 0 });
+  });
+
+  it("keeps a pending full-ayah instruction and its scope through a silent turn", () => {
+    const correction = enterCorrection().session;
+    const owesAyah = applyLiveTutorEvent(correction, { type: "recitation", evidence: correctedWord() }).session;
+    expect(owesAyah.phase).toBe("recite-ayah");
+    const silent = applyLiveTutorEvent(owesAyah, {
+      type: "recitation",
+      evidence: { ...silentAyahEvidence(owesAyah), correctionSession: null },
+    });
+    expect(silent.action).toMatchObject({ kind: "listen", reason: "no-learner-speech", nextChannel: "listen-for-full-ayah" });
+    expect(silent.session).toMatchObject({ phase: "recite-ayah", activeCorrection: owesAyah.activeCorrection, ayah: 2 });
+  });
+
+  it("keeps a word correction in word scope when the focused turn returned no Arabic", () => {
+    const correction = enterCorrection().session;
+    const evidence = correctedWord("unknown");
+    evidence.focusedWordResult = { recognition: "unknown", reason: "no_arabic_returned" };
+    const turn = applyLiveTutorEvent(correction, { type: "recitation", evidence });
+    expect(turn.action).toMatchObject({ kind: "listen", reason: "no-learner-speech", nextChannel: "listen-for-target-word" });
+    expect(turn.session).toMatchObject({
+      phase: correction.phase,
+      activeCorrection: correction.activeCorrection,
+      attemptsOnCurrentAyah: correction.attemptsOnCurrentAyah,
+    });
+  });
+
+  it("still treats a heard-but-unclear focused word as uncertain", () => {
+    const correction = enterCorrection().session;
+    const turn = applyLiveTutorEvent(correction, { type: "recitation", evidence: correctedWord("unknown") });
+    expect(turn.action).toMatchObject({ kind: "hold-uncertain", reason: "recitation-uncertain" });
+  });
+
+  it("still treats a few heard words as an uncertain attempt that never advances", () => {
+    const session = started();
+    const turn = applyLiveTutorEvent(session, {
+      type: "recitation",
+      evidence: ayahEvidence({
+        verseFollowing: follow({ state: "uncertain", evidence: "weak", reason: "too_little_evidence", correctionFocus: null, attemptsOnCurrentAyah: 1 }),
+        correctionSession: null,
+      }),
+    });
+    expect(turn.action).toMatchObject({ kind: "hold-uncertain", canAdvance: false });
+    expect(turn.session).toMatchObject({ ayah: 2, lastCompletedAyah: null, attemptsOnCurrentAyah: 1 });
+  });
+});
+
+describe("uncertain evidence never advances position", () => {
+  it.each([
+    ["none", "no_transcript"],
+    ["weak", "too_little_evidence"],
+    ["partial", "previous_ayah_repeated"],
+    ["partial", "next_ayah_started_early"],
+  ] as const)("holds the ayah for uncertain %s / %s, even if the shape claims advancement", (strength, reason) => {
+    const session = started();
+    for (const shouldAdvance of [false, true]) {
+      const evidence = ayahEvidence({
+        verseFollowing: follow({
+          state: "uncertain",
+          evidence: strength,
+          reason,
+          shouldAdvance,
+          currentAyah: shouldAdvance ? 3 : 2,
+          correctionFocus: null,
+        }),
+        correctionSession: null,
+      });
+      const turn = applyLiveTutorEvent(session, { type: "recitation", evidence });
+      expect(turn.session.ayah).toBe(2);
+      expect(turn.session.lastCompletedAyah).toBeNull();
+      expect(turn.action.canAdvance).toBe(false);
+      expect(turn.action.kind).not.toBe("continue-recitation");
+    }
+  });
+});

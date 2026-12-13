@@ -392,3 +392,58 @@ describe("a coaching voice that never reports finishing", () => {
     expect(lastCancel).toBeLessThan(events.indexOf("listen:word"));
   });
 });
+
+describe("a newer turn while the teacher is still speaking", () => {
+  it("silences the superseded sentence before a silent turn re-opens the microphone", async () => {
+    let current: HandsFreePlan = {
+      key: "s1#3",
+      steps: [{ kind: "coach", messageKey: "tutor.uncertain", speak: true }],
+      resume: "ayah",
+      terminal: false,
+    };
+    let state: { line: string | null } = { line: null };
+    function Probe() {
+      state = useTutorPlaybackOrchestrator(baseInput({ plan: current }));
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root?.render(<Probe />); });
+    // The sentence is being spoken (it never reports finishing on its own).
+    await act(async () => { vi.advanceTimersByTime(SILENT_TTS_CHECK_MS - 100); });
+    expect(events).toContain("synth-speak");
+    const cancelsWhileSpeaking = events.filter((event) => event === "synth-cancel").length;
+
+    // A newer turn arrives that says nothing and just listens.
+    current = { key: "s1#4", steps: [], resume: "ayah", terminal: false };
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+
+    const cancels = events
+      .map((event, index) => ({ event, index }))
+      .filter(({ event }) => event === "synth-cancel");
+    expect(cancels.length).toBe(cancelsWhileSpeaking + 1);
+    expect(events).toContain("listen:ayah");
+    expect(cancels[cancels.length - 1].index).toBeLessThan(events.indexOf("listen:ayah"));
+    // The cancelled sentence is not put back on screen over the newer turn.
+    expect(state.line).toBeNull();
+  });
+
+  it("does not cancel anyone else's voice when the lesson was not speaking", async () => {
+    let current: HandsFreePlan = { key: "s1#1", steps: [], resume: "ayah", terminal: false };
+    function Probe() {
+      useTutorPlaybackOrchestrator(baseInput({ plan: current }));
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+    current = { key: "s1#2", steps: [], resume: "ayah", terminal: false };
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+    expect(events).not.toContain("synth-cancel");
+  });
+});

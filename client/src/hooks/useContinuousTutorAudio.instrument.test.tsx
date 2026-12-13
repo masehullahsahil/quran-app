@@ -211,6 +211,10 @@ describe("VAD and capture lifecycle instrumentation (live pilot Slice 2)", () =>
   it("records a recorder that never reports as settled by the flush timeout", async () => {
     await mount();
     await act(async () => { controller.listen("ayah"); });
+    // A manual close is only an attempt when the learner was heard.
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(800); });
+    micInput.speech = false;
     latest().slice();
     await act(async () => { controller.finish(); });
     await act(async () => { vi.advanceTimersByTime(5_000); });
@@ -246,5 +250,133 @@ describe("VAD and capture lifecycle instrumentation (live pilot Slice 2)", () =>
     expect(submitted).toHaveLength(1);
     expect(submitted[0].reason).toBe("silence");
     expect(instrumented).toEqual([]);
+  });
+});
+
+/**
+ * Dec 12 real-device failures: after an ayah advance the app said "I couldn't
+ * match that" while the learner was silent. The tail of the teacher's own
+ * voice opened a learner turn the moment the microphone re-opened. These pin
+ * the capture-side rules: playback never counts as learner evidence, and a
+ * turn with no learner speech is never submitted.
+ */
+describe("the app's own audio is never a learner turn", () => {
+  /** The app spoke and stopped; the orchestrator re-opens the microphone. */
+  async function afterPlayback(scope: "ayah" | "word" = "ayah") {
+    await act(async () => { controller.holdForPlayback("coach"); });
+    await act(async () => { vi.advanceTimersByTime(1_200); });
+    await act(async () => { controller.releasePlayback(); });
+    await act(async () => { vi.advanceTimersByTime(350); });
+    await act(async () => { controller.listen(scope); });
+  }
+
+  it("drops an echo tail after playback: silence that follows is never submitted", async () => {
+    await mount();
+    await afterPlayback();
+    // The last syllable of "Good, continue" is still leaving the speaker.
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(450); });
+    micInput.speech = false;
+    latest().slice();
+    // Then the learner, who has not started yet, is silent for a long time.
+    await act(async () => { vi.advanceTimersByTime(6_000); });
+
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(kinds()).not.toContain("vad.turnEnded");
+    expect(submitted).toHaveLength(0);
+    expect(controller.state).toBe("learner-listening");
+  });
+
+  it("still hears the learner who recites after the echo has gone", async () => {
+    await mount();
+    await afterPlayback();
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(300); });
+    micInput.speech = false;
+    await act(async () => { vi.advanceTimersByTime(600); });
+    await reciteThenPause();
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].reason).toBe("silence");
+    const ended = instrumented.find((entry) => entry.kind === "vad.turnEnded");
+    // Only the learner's second of speech was counted, not the echo before it.
+    expect(ended?.details.voicedMs as number).toBeLessThanOrEqual(1_050);
+  });
+
+  it("never clips a learner who answers the instant the microphone opens", async () => {
+    await mount();
+    await afterPlayback("word");
+    // The learner says the word straight away: sound from the first frame,
+    // longer than any playback tail.
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(900); });
+    micInput.speech = false;
+    latest().slice();
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].scope).toBe("word");
+    const ended = instrumented.find((entry) => entry.kind === "vad.turnEnded");
+    // Every frame of the answer reached the detector, including the ones
+    // measured while it was deciding whether the sound was an echo.
+    expect(ended?.details.voicedMs as number).toBeGreaterThanOrEqual(850);
+  });
+
+  it("arms at once when the microphone opens with no recent playback", async () => {
+    await mount();
+    await act(async () => { controller.listen("ayah"); });
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(kinds()).toContain("vad.turnOpened");
+  });
+
+  it("never submits a manual close with no learner speech", async () => {
+    await mount();
+    await act(async () => { controller.listen("ayah"); });
+    latest().slice();
+    await act(async () => { controller.finish(); });
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+
+    expect(submitted).toHaveLength(0);
+    const settled = instrumented.find((entry) => entry.kind === "capture.turnSettled");
+    expect(settled?.details).toMatchObject({ endReason: "abandoned", submitted: false });
+  });
+
+  it("never submits a manual close during the echo drain", async () => {
+    await mount();
+    await afterPlayback();
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(200); });
+    await act(async () => { controller.finish(); });
+    micInput.speech = false;
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("submits nothing across a pause and a resume with no speech", async () => {
+    await mount();
+    await afterPlayback();
+    await act(async () => { vi.advanceTimersByTime(400); });
+    await act(async () => { controller.pause(); });
+    expect(controller.state).toBe("paused");
+    // The learner's room is noisy while they are away: nothing is captured.
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    micInput.speech = false;
+    await act(async () => { controller.listen("ayah"); });
+    expect(FakeRecorder.instances).toHaveLength(1);
+    await act(async () => { controller.resume(); });
+    await act(async () => { controller.listen("ayah"); });
+    // Back, but silent: the turn stays open and nothing is sent.
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(submitted).toHaveLength(0);
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(controller.state).toBe("learner-listening");
   });
 });

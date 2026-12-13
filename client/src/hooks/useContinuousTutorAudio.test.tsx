@@ -66,10 +66,17 @@ class FakeRecorder {
   fail() { this.onerror?.(); }
 }
 
+/** True while the fake microphone hears the learner. */
+let micSpeech = false;
+
 class FakeAnalyser {
   fftSize = 1024;
   smoothingTimeConstant = 0.6;
-  getByteTimeDomainData(buffer: Uint8Array) { buffer.fill(128); }
+  getByteTimeDomainData(buffer: Uint8Array) {
+    if (!micSpeech) { buffer.fill(128); return; }
+    // RMS ≈ 0.22: well above the speech-on threshold of a fresh turn.
+    for (let i = 0; i < buffer.length; i += 1) buffer[i] = i % 2 === 0 ? 100 : 156;
+  }
   disconnect() {}
 }
 
@@ -109,10 +116,22 @@ async function bodyOf(turn: FinalisedTurn): Promise<string> {
   return turn.blob.text();
 }
 
+/**
+ * The learner is heard for long enough to count as speech, in real time (the
+ * detector's frame timer is real here). A manual close only submits a turn
+ * that held learner speech, so every submission below is preceded by this.
+ */
+async function learnerSpeaks(ms = 650) {
+  micSpeech = true;
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+  micSpeech = false;
+}
+
 const recorders = () => FakeRecorder.instances;
 const latest = () => FakeRecorder.instances[FakeRecorder.instances.length - 1];
 
 beforeEach(async () => {
+  micSpeech = false;
   submitted.length = 0;
   interims.length = 0;
   traces.length = 0;
@@ -153,6 +172,7 @@ describe("a submitted turn keeps everything the recorder captured", () => {
 
     // Silence ends the turn. At this moment the browser has not yet delivered
     // the tail, and the hook must not have assembled anything.
+    await learnerSpeaks();
     await act(async () => controller.finish());
     expect(submitted).toHaveLength(0);
     expect(latest().stopped).toBe(true);
@@ -169,6 +189,7 @@ describe("a submitted turn keeps everything the recorder captured", () => {
   it("keeps the tail of a one-word answer, which is almost all of it", async () => {
     await act(async () => controller.listen("word"));
     // A word attempt is short enough to live inside the final slice alone.
+    await learnerSpeaks();
     await act(async () => controller.finish());
     await act(async () => latest().flush("RABBI"));
 
@@ -180,6 +201,7 @@ describe("a submitted turn keeps everything the recorder captured", () => {
   it("shows the learner it is being checked before the recorder has flushed", async () => {
     await act(async () => controller.listen("ayah"));
     latest().slice("A");
+    await learnerSpeaks();
     await act(async () => controller.finish());
 
     // The turn is with the teacher as far as the learner is concerned, even
@@ -190,10 +212,11 @@ describe("a submitted turn keeps everything the recorder captured", () => {
   });
 
   it("submits anyway when a recorder never reports finishing", async () => {
+    await act(async () => controller.listen("ayah"));
+    latest().slice("A");
+    await learnerSpeaks();
     vi.useFakeTimers();
     try {
-      await act(async () => controller.listen("ayah"));
-      latest().slice("A");
       await act(async () => controller.finish());
       expect(submitted).toHaveLength(0);
 
@@ -211,6 +234,7 @@ describe("a submitted turn keeps everything the recorder captured", () => {
   it("assembles once, however many times the recorder reports stopping", async () => {
     await act(async () => controller.listen("ayah"));
     latest().slice("A");
+    await learnerSpeaks();
     await act(async () => controller.finish());
 
     await act(async () => latest().flush("B"));
@@ -253,6 +277,7 @@ describe("an abandoned turn cannot contribute to a later one", () => {
     // Now the *old* recorder delivers its tail and stops.
     await act(async () => first.flush("OLD-TAIL"));
 
+    await learnerSpeaks();
     await act(async () => controller.finish());
     await act(async () => second.flush("-TAIL"));
 
@@ -310,6 +335,7 @@ describe("an abandoned turn cannot contribute to a later one", () => {
   it("closes a turn once, whatever closes it second", async () => {
     await act(async () => controller.listen("ayah"));
     latest().slice("A");
+    await learnerSpeaks();
     await act(async () => controller.finish());
     // A detector frame that was still in flight when the turn closed.
     await act(async () => controller.finish());
@@ -364,10 +390,12 @@ describe("rolling audio", () => {
 describe("the microphone", () => {
   it("is asked for once and kept across turns", async () => {
     await act(async () => controller.listen("ayah"));
+    await learnerSpeaks();
     await act(async () => controller.finish());
     await act(async () => latest().flush());
     await act(async () => controller.setChecking(false));
     await act(async () => controller.listen("ayah"));
+    await learnerSpeaks();
     await act(async () => controller.finish());
     await act(async () => latest().flush());
 
@@ -392,6 +420,7 @@ describe("capture lifecycle tracing", () => {
   it("traces a submitted turn from start to finalised, under its turn id", async () => {
     await act(async () => controller.listen("ayah"));
     latest().slice("AYAH");
+    await learnerSpeaks();
     await act(async () => controller.finish());
     await act(async () => latest().flush());
 

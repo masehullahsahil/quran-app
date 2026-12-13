@@ -124,6 +124,7 @@ export type TutorActionReason =
   | "target-recognised"
   | "target-not-recognised"
   | "recitation-uncertain"
+  | "no-learner-speech"
   | "ayah-completed"
   | "surah-completed"
   | "partial-recitation"
@@ -231,13 +232,14 @@ function nextChannelFor(
   if (kind === "resume-session" && session.activeCorrection) {
     return session.activeCorrection.stage === "recite-ayah" ? "listen-for-full-ayah" : "listen-for-target-word";
   }
-  if (kind === "listen" || kind === "resume-session" || kind === "wait") return "keep-listening";
-  if (kind === "hold-uncertain") {
+  if (kind === "resume-session" || kind === "wait") return "keep-listening";
+  if (kind === "listen" || kind === "hold-uncertain") {
     // The reopen scope follows the correction stage, exactly like resume: a
     // learner who owes the full ayah must not be dropped into a word turn,
     // and a learner who owes the word must not be asked for the ayah. A
     // scope mismatch is rejected by the trusted route and would stall the
-    // lesson, so this mirrors the resume-session check above.
+    // lesson, so this mirrors the resume-session check above. A quiet
+    // `listen` (a turn that held no learner speech) reopens the same way.
     if (session.activeCorrection) {
       return session.activeCorrection.stage === "recite-ayah" ? "listen-for-full-ayah" : "listen-for-target-word";
     }
@@ -416,8 +418,37 @@ function applyTiming(session: LiveTutorSession, timing: TutorTimingEvent): LiveT
   }
 }
 
+/**
+ * Whether a recitation turn carried no learner speech at all.
+ *
+ * Only the server's own "nothing usable was transcribed" markers count:
+ * ayah scope reports `no_transcript` (no Arabic words, or no usable
+ * transcription), and a focused word turn reports `no_arabic_returned` /
+ * `transcription_failed`. A turn with *some* heard words, however few, is
+ * still an attempt and keeps its existing uncertain handling — this reads no
+ * threshold and runs no alignment, it only recognises an empty turn.
+ */
+function heldNoLearnerSpeech(evidence: TutorRecitationEvidence): boolean {
+  const follow = evidence.verseFollowing;
+  if (follow.evidence !== "none" || follow.shouldAdvance) return false;
+  if (evidence.scope === "word") {
+    const reason = evidence.focusedWordResult?.reason;
+    return reason === "no_arabic_returned" || reason === "transcription_failed";
+  }
+  return follow.reason === "no_transcript";
+}
+
 function applyRecitation(session: LiveTutorSession, evidence: TutorRecitationEvidence): LiveTutorTurn {
   if (!validateRecitationEvidence(session, evidence)) return reject(session, "inconsistent-evidence");
+
+  // A turn with no learner speech is not an attempt. Silence after an ayah
+  // advance, a turn opened by the app's own voice, or a noise that produced
+  // no Arabic must never be spoken as "I couldn't match that", never count
+  // against the ayah, and never move anything. The lesson simply keeps
+  // listening, in the scope it was already in, with its instruction intact.
+  if (heldNoLearnerSpeech(evidence)) {
+    return transition(session, {}, "listen", "no-learner-speech", "none", { preserveInstruction: true });
+  }
 
   if (evidence.scope === "word") {
     const correction = evidence.correctionSession as CorrectionSessionSnapshot;

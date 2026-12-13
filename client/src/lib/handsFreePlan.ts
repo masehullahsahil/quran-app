@@ -354,4 +354,28 @@ export const HANDS_FREE_TIMING = {
    * in case a recorder never reports.
    */
   recorderFlushMs: 1_500,
+  /**
+   * The echo drain after the app was audible.
+   *
+   * A sentence or a recording the app just played is still in the room when
+   * the microphone re-opens: speaker output latency, a phone's echo, or a
+   * synthesiser that reports `onend` before its last syllable has left the
+   * speaker. The detector's noise floor was not learning during playback (it
+   * is gated), so that tail reads as a learner who started speaking — and a
+   * turn made of the app's own voice was submitted, came back uncertain, and
+   * the "I couldn't match that" line it triggered opened the next one.
+   *
+   * So for `postPlaybackWindowMs` after playback ends, a newly opened turn
+   * records at once (no learner speech is lost) but only arms the detector
+   * once the level has stayed below the speech-on threshold for
+   * `postPlaybackQuietMs` — the tail is dropped — or once sound has gone on
+   * for `postPlaybackEchoMaxMs`, longer than any playback tail, in which case
+   * it is the learner answering straight away and every frame of it is given
+   * to the detector. `postPlaybackDrainCapMs` bounds the wait either way.
+   * These are pacing settings for the microphone, not recitation thresholds.
+   */
+  postPlaybackWindowMs: 3_000,
+  postPlaybackQuietMs: 300,
+  postPlaybackEchoMaxMs: 600,
+  postPlaybackDrainCapMs: 2_000,
 } as const;

@@ -43,6 +43,7 @@ import {
 } from "../../../server/tutorRouter";
 import type { VerseFollowingResult } from "@shared/verseFollowing";
 import { normalizeForSpeech } from "@/lib/coachSpeechProvider";
+import { HANDS_FREE_TIMING } from "@/lib/handsFreePlan";
 import { SUPPORTED_LANGUAGE_CODES, directionFor } from "@shared/languages";
 import { loadLocale, type LocaleCode } from "@locales/index";
 import en from "@locales/en";
@@ -1002,5 +1003,150 @@ describe("on a 390px screen", () => {
     // The meter is the only animated thing, it is aria-hidden, and it stops
     // transitioning under reduced motion. Every state is a sentence.
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.handsfree-meter \{ transition: none; \} \}/);
+  });
+});
+
+/* ------------------- Dec 12: silence after an advance is not an attempt */
+
+/**
+ * The real-device failure (2026-12-12): after the lesson advanced to a new
+ * ayah, the app said "I couldn't match that to this ayah confidently" while
+ * the learner had not recited yet — on 5 of 8 correct controls — and twice it
+ * said so on the ayah it had just advanced to. The tail of the teacher's own
+ * "Good, continue" opened a learner turn the moment the microphone re-opened;
+ * that turn held no learner speech, came back uncertain, and the uncertain
+ * line's own tail opened the next one.
+ */
+describe("silence after an ayah advance", () => {
+  const uncertainLine = () => normalizeForSpeech(en.strings["tutor.uncertain"]);
+  const shownAyah = () => container.querySelector(".study-index")?.textContent;
+
+  /** What the server returns for a turn with no Arabic in it, on the new ayah. */
+  const heardNothingOnNextAyah = () => review({
+    wordReviewAvailable: false, reviewStatus: "unavailable", transcript: "",
+    matchedCount: 0, totalWords: 0, score: 0, recitationScoreScope: "none",
+    corrections: [], reviewMessageCode: "no_arabic_returned", correctionSession: null,
+    verseFollowing: follow({
+      currentAyah: AYAH_NUMBER + 1, expectedWordIndex: 1, lastCompletedAyah: AYAH_NUMBER,
+      state: "uncertain", attemptsOnCurrentAyah: 1, evidence: "none", nextAyah: AYAH_NUMBER + 2,
+      correctionFocus: null, reason: "no_transcript",
+    }),
+  });
+
+  /** A few heard words that match nothing confidently, on the new ayah. */
+  const unclearOnNextAyah = () => review({
+    wordReviewAvailable: false, transcript: "لله", matchedCount: 0, score: 0,
+    corrections: [], correctionSession: null,
+    verseFollowing: follow({
+      currentAyah: AYAH_NUMBER + 1, expectedWordIndex: 1, lastCompletedAyah: AYAH_NUMBER,
+      state: "uncertain", attemptsOnCurrentAyah: 1, evidence: "weak", nextAyah: AYAH_NUMBER + 2,
+      correctionFocus: null, reason: "too_little_evidence",
+    }),
+  });
+
+  async function advanceOnce() {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    await recite();
+    expect(attempts).toEqual(["ayah"]);
+    expect(shownAyah()).toBe("03");
+    expect(spokenText).toContain(normalizeForSpeech(en.strings["handsfree.goodContinue"]));
+  }
+
+  it("submits nothing and says nothing when the teacher's echo meets a silent learner", async () => {
+    evaluatorWillReturn(ayahCompleted, heardNothingOnNextAyah);
+    await advanceOnce();
+    const spokenBefore = spokenText.length;
+
+    // The last of "Good, continue" is still in the room as the mic opens…
+    await pump(400, VOICE);
+    // …and then the learner, who has not started yet, is silent.
+    await pump(6_000, QUIET);
+
+    expect(attempts).toEqual(["ayah"]);
+    expect(spokenText).not.toContain(uncertainLine());
+    expect(spokenText.length).toBe(spokenBefore);
+    expect(shownAyah()).toBe("03");
+    expect(text()).not.toContain(en.strings["attemptFailure.uncertainVerseMatch"]);
+    expect(stateLine()).toContain(en.strings["handsfree.stateListening"]);
+  });
+
+  it("keeps quiet when a turn that reached the server held no Arabic at all", async () => {
+    evaluatorWillReturn(ayahCompleted, heardNothingOnNextAyah);
+    await advanceOnce();
+
+    // A noise long enough to be a turn (a chair, a cough), well after the echo.
+    await pump(800, QUIET);
+    await recite(900);
+
+    expect(attempts).toEqual(["ayah", "ayah"]);
+    expect(spokenText).not.toContain(uncertainLine());
+    expect(shownAyah()).toBe("03");
+    // The recorder says what happened — no Arabic was recognised — and the
+    // teacher does not turn it into "I couldn't match that".
+    expect(text()).toContain(en.strings["feedback.noArabicReturned"]);
+    // The lesson simply keeps listening on the new ayah.
+    expect(stateLine()).toContain(en.strings["handsfree.stateListening"]);
+    expect(text()).toContain(en.strings["handsfree.scopeAyah"]);
+  });
+
+  it("never advances on uncertain evidence: it says so and the ayah stays put", async () => {
+    evaluatorWillReturn(ayahCompleted, unclearOnNextAyah);
+    await advanceOnce();
+
+    await pump(800, QUIET);
+    await recite(1_200);
+
+    expect(attempts).toEqual(["ayah", "ayah"]);
+    expect(spokenText).toContain(uncertainLine());
+    // The uncertain line is about the ayah on screen, which did not move.
+    expect(shownAyah()).toBe("03");
+    expect(text()).not.toContain(en.strings["handsfree.goodContinue"]);
+    const goodContinues = spokenText.filter((line) => line === normalizeForSpeech(en.strings["handsfree.goodContinue"]));
+    expect(goodContinues).toHaveLength(1);
+  });
+
+  it("submits nothing across Pause and Carry on while the learner is silent", async () => {
+    evaluatorWillReturn(ayahCompleted, heardNothingOnNextAyah);
+    await advanceOnce();
+
+    await click(byText(en.strings["handsfree.pause"]!));
+    expect(stateLine()).toContain(en.strings["handsfree.statePaused"]);
+    // The room is noisy while the learner is away.
+    await pump(3_000, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 200, QUIET);
+
+    await click(byText(en.strings["handsfree.resume"]!));
+    await untilListening();
+    // "Carrying on" tails into the re-opened microphone, then silence.
+    await pump(400, VOICE);
+    await pump(6_000, QUIET);
+
+    expect(attempts).toEqual(["ayah"]);
+    expect(spokenText).not.toContain(uncertainLine());
+    expect(shownAyah()).toBe("03");
+  });
+
+  it("never captures the reciter the learner plays from the page", async () => {
+    evaluatorWillReturn(ayahCompleted, heardNothingOnNextAyah);
+    await advanceOnce();
+    await pump(600, QUIET);
+
+    await click(container.querySelector<HTMLButtonElement>(".listen-inline"));
+    expect(inState("qari-playing")()).toBe(true);
+    // The recording plays into the open room, then the room is quiet.
+    await pump(2_500, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    expect(attempts).toEqual(["ayah"]);
+
+    // It ends; the microphone re-opens by itself, and its tail is not a turn.
+    await act(async () => { container.querySelector("audio")?.dispatchEvent(new Event("ended")); });
+    await untilListening();
+    await pump(300, VOICE);
+    await pump(6_000, QUIET);
+    expect(attempts).toEqual(["ayah"]);
+    expect(spokenText).not.toContain(uncertainLine());
+    expect(shownAyah()).toBe("03");
   });
 });

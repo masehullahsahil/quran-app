@@ -68,6 +68,7 @@ import {
 import {
   voiceActivityConfigFor,
   type VoiceActivityEvent,
+  type VoiceActivitySample,
   type VoiceActivityState,
 } from "@/lib/voiceActivity";
 
@@ -188,6 +189,13 @@ export type ContinuousTutorAudio = {
   holdForPlayback: (kind: "coach" | "qari") => void;
   /** The app has stopped being audible. Capture does not resume by itself. */
   releasePlayback: () => void;
+  /**
+   * Page audio — a reciter or word recording the learner started from the
+   * page — is (true) or is no longer (false) playing. While it plays, no turn
+   * is open and none may open, whatever else releases playback: the Quran
+   * recording in the room must never be captured as the learner's recitation.
+   */
+  setPageAudio: (playing: boolean) => void;
   /** An attempt is with the server. Blocks a new turn until it is not. */
   setChecking: (checking: boolean) => void;
   /** The learner stepped away. The lesson's place is not this hook's business. */
@@ -222,6 +230,11 @@ function newTurnId(): string {
     : `turn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** States page audio may take over; paused, lost and idle sessions keep theirs. */
+function canHoldForPage(state: TutorAudioState): boolean {
+  return state === "waiting" || state === "learner-listening" || state === "learner-speaking" || state === "app-speaking";
+}
+
 export function continuousAudioSupported(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
   return Boolean(navigator.mediaDevices?.getUserMedia) && typeof window.MediaRecorder === "function" && voiceActivitySupported();
@@ -249,6 +262,10 @@ type OpenTurn = {
   /** True once assembled, so `onstop` and the flush timeout cannot both run. */
   settled: boolean;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  /** True once the detector was armed for this turn (after any echo drain). */
+  armed: boolean;
+  /** Cancels a pending post-playback echo drain, or null. */
+  cancelDrain: (() => void) | null;
 };
 
 export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): ContinuousTutorAudio {
@@ -265,6 +282,10 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const stateRef = useRef<TutorAudioState>("idle");
   const activeRef = useRef(false);
   const checkingRef = useRef(false);
+  /** When the app last stopped being audible, for the post-playback drain. */
+  const playbackEndedAtRef = useRef<number | null>(null);
+  /** True while page audio the orchestrator does not own is playing. */
+  const pageAudioRef = useRef(false);
 
   const callbacks = useRef(input);
   callbacks.current = input;
@@ -354,14 +375,25 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     const turn = openTurnRef.current;
     if (!turn) return false;
     openTurnRef.current = null;
+    turn.cancelDrain?.();
+    turn.cancelDrain = null;
     stopInterimTimer();
+    // Read before disarming: a manual close is only an attempt if the
+    // detector actually heard the learner in this turn.
+    const heard = turn.armed ? vadRef.current?.snapshot() : null;
+    const learnerSpoke = Boolean(heard && heard.announced.speechStarted && heard.voicedMs >= heard.config.minSpeechMs);
     vadRef.current?.disarm();
     setScope(null);
     setTurnId(null);
 
     turn.endedAtMs = Date.now();
-    turn.endReason = reason;
-    turn.submit = reason === "silence" || reason === "max-turn" || reason === "manual";
+    // A turn with no learner speech is never submitted, however it ended:
+    // silence and the cap already require speech in the detector, and a
+    // manual close is held to the same rule here. An empty or app-only
+    // recording is not an attempt and must never come back as "uncertain".
+    const effective: TurnEndReason = reason === "manual" && !learnerSpoke ? "abandoned" : reason;
+    turn.endReason = effective;
+    turn.submit = effective === "silence" || effective === "max-turn" || effective === "manual";
     emitAttemptTrace(callbacks.current.onAttemptTrace, {
       stage: "capture.finalized",
       path: "final",
@@ -482,8 +514,9 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
 
   const releaseMicrophone = useCallback(() => {
     stopInterimTimer();
-    vadRef.current?.release();
     const turn = openTurnRef.current;
+    turn?.cancelDrain?.();
+    vadRef.current?.release();
     if (turn?.recorder && turn.recorder.state !== "inactive") {
       try { turn.recorder.stop(); } catch { /* already stopped */ }
     }
@@ -580,6 +613,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     // Never on top of the app's own voice, and never on top of an open turn.
     if (stateRef.current === "app-speaking" || stateRef.current === "qari-playing") return;
     if (stateRef.current === "paused" || stateRef.current === "session-lost" || stateRef.current === "microphone-unavailable") return;
+    if (pageAudioRef.current) return;
     if (openTurnRef.current) return;
 
     const id = turnCounterRef.current + 1;
@@ -596,6 +630,8 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       settled: false,
       flushTimer: null,
       endReason: "abandoned",
+      armed: false,
+      cancelDrain: null,
     };
 
     let recorder: MediaRecorder;
@@ -640,17 +676,44 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     setScope(nextScope);
     setTurnId(turn.turnId);
     applyState("learner-listening");
-    // Ungate before arming, or the first frames of the learner's turn are
-    // dropped as if the app were still speaking.
-    vadRef.current.setGated(false);
-    vadRef.current.arm(voiceActivityConfigFor(nextScope));
+    const config = voiceActivityConfigFor(nextScope);
+    const armDetector = (replay: VoiceActivitySample[] = []) => {
+      if (openTurnRef.current !== turn) return;
+      turn.cancelDrain = null;
+      turn.armed = true;
+      stopInterimTimer();
+      if (nextScope === "ayah" && callbacks.current.onInterim) {
+        interimTimerRef.current = setInterval(cutInterim, HANDS_FREE_TIMING.interimChunkMs);
+      }
+      // Ungate before arming, or the first frames of the learner's turn are
+      // dropped as if the app were still speaking.
+      vadRef.current.setGated(false);
+      vadRef.current.arm(config, replay);
+    };
     // 250ms slices: small enough that a rolling chunk is close to current,
-    // large enough not to fragment a turn into hundreds of blobs.
+    // large enough not to fragment a turn into hundreds of blobs. The
+    // recorder starts now, whatever the detector does, so a learner who
+    // begins the instant the teacher stops is never clipped.
     try { recorder.start(250); } catch { /* a recorder already running */ }
 
     stopInterimTimer();
-    if (nextScope === "ayah" && callbacks.current.onInterim) {
-      interimTimerRef.current = setInterval(cutInterim, HANDS_FREE_TIMING.interimChunkMs);
+    const endedAt = playbackEndedAtRef.current;
+    if (endedAt !== null && Date.now() - endedAt < HANDS_FREE_TIMING.postPlaybackWindowMs) {
+      // The app was just audible. Keep the detector gated until its tail has
+      // left the room — see `postPlaybackWindowMs` — so the app's own voice
+      // can never open, or count towards, a learner turn.
+      vadRef.current.setGated(true);
+      turn.cancelDrain = vadRef.current.awaitQuiet(
+        {
+          config,
+          quietMs: HANDS_FREE_TIMING.postPlaybackQuietMs,
+          echoMaxMs: HANDS_FREE_TIMING.postPlaybackEchoMaxMs,
+          capMs: HANDS_FREE_TIMING.postPlaybackDrainCapMs,
+        },
+        (_settledBy, replay) => armDetector(replay),
+      );
+    } else {
+      armDetector();
     }
   }, [applyState, closeTurn, cutInterim, settleTurn, stopInterimTimer]);
 
@@ -672,8 +735,30 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   }, [applyState, closeTurn]);
 
   const releasePlayback = useCallback(() => {
-    if (stateRef.current === "app-speaking" || stateRef.current === "qari-playing") applyState("waiting");
+    // The page's own reciter is still audible: the orchestrator finishing its
+    // sequence does not make the room quiet.
+    if (pageAudioRef.current) return;
+    if (stateRef.current === "app-speaking" || stateRef.current === "qari-playing") {
+      // The moment the app stopped being audible: the next turn drains its
+      // echo before the detector may hear anything.
+      playbackEndedAtRef.current = Date.now();
+      applyState("waiting");
+    }
   }, [applyState]);
+
+  const setPageAudio = useCallback((playing: boolean) => {
+    if (playing) {
+      pageAudioRef.current = true;
+      vadRef.current.setGated(true);
+      closeTurn("abandoned");
+      if (activeRef.current && canHoldForPage(stateRef.current)) applyState("qari-playing");
+      return;
+    }
+    if (!pageAudioRef.current) return;
+    pageAudioRef.current = false;
+    playbackEndedAtRef.current = Date.now();
+    if (stateRef.current === "qari-playing") applyState("waiting");
+  }, [applyState, closeTurn]);
 
   const setChecking = useCallback((checking: boolean) => {
     checkingRef.current = checking;
@@ -737,6 +822,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     interrupt,
     holdForPlayback,
     releasePlayback,
+    setPageAudio,
     setChecking,
     pause,
     resume,
