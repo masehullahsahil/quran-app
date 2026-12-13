@@ -286,6 +286,13 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const playbackEndedAtRef = useRef<number | null>(null);
   /** True while page audio the orchestrator does not own is playing. */
   const pageAudioRef = useRef(false);
+  /**
+   * The orchestrator's own hold, between `holdForPlayback` and
+   * `releasePlayback`. Page audio and the orchestrator can overlap in either
+   * order; the room is quiet only once *both* have let go, so capture resumes
+   * only then.
+   */
+  const orchestratorHoldRef = useRef<"coach" | "qari" | null>(null);
 
   const callbacks = useRef(input);
   callbacks.current = input;
@@ -613,7 +620,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     // Never on top of the app's own voice, and never on top of an open turn.
     if (stateRef.current === "app-speaking" || stateRef.current === "qari-playing") return;
     if (stateRef.current === "paused" || stateRef.current === "session-lost" || stateRef.current === "microphone-unavailable") return;
-    if (pageAudioRef.current) return;
+    if (pageAudioRef.current || orchestratorHoldRef.current) return;
     if (openTurnRef.current) return;
 
     const id = turnCounterRef.current + 1;
@@ -726,39 +733,65 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     return closed;
   }, [applyState, closeTurn]);
 
+  /**
+   * One app/page hold ended. If another is still audible the state follows
+   * it; only when every hold has ended is the room quiet — the drain clock
+   * starts and the room is watched for a tail until the next turn opens.
+   */
+  const endHold = useCallback(() => {
+    if (orchestratorHoldRef.current) {
+      applyState(orchestratorHoldRef.current === "coach" ? "app-speaking" : "qari-playing");
+      return;
+    }
+    if (pageAudioRef.current) {
+      applyState("qari-playing");
+      return;
+    }
+    if (stateRef.current === "app-speaking" || stateRef.current === "qari-playing") {
+      // The moment the app stopped being audible: the next turn drains its
+      // echo before the detector may hear anything.
+      playbackEndedAtRef.current = Date.now();
+      vadRef.current.watchRoom();
+      applyState("waiting");
+    }
+  }, [applyState]);
+
+  /** The orchestrator has let go: no hold of its own survives a pause or loss. */
+  const clearOrchestratorHold = useCallback(() => {
+    orchestratorHoldRef.current = null;
+  }, []);
+
   const holdForPlayback = useCallback((kind: "coach" | "qari") => {
     // Gate first. A frame sampled between closing the turn and the gate going
     // up would be the app's own audio arriving as the learner's.
     vadRef.current.setGated(true);
+    vadRef.current.stopWatchingRoom();
+    orchestratorHoldRef.current = kind;
     closeTurn("abandoned");
     applyState(kind === "coach" ? "app-speaking" : "qari-playing");
   }, [applyState, closeTurn]);
 
   const releasePlayback = useCallback(() => {
-    // The page's own reciter is still audible: the orchestrator finishing its
-    // sequence does not make the room quiet.
-    if (pageAudioRef.current) return;
-    if (stateRef.current === "app-speaking" || stateRef.current === "qari-playing") {
-      // The moment the app stopped being audible: the next turn drains its
-      // echo before the detector may hear anything.
-      playbackEndedAtRef.current = Date.now();
-      applyState("waiting");
-    }
-  }, [applyState]);
+    orchestratorHoldRef.current = null;
+    // Page audio may still be audible: the orchestrator finishing its
+    // sequence does not by itself make the room quiet.
+    endHold();
+  }, [endHold]);
 
   const setPageAudio = useCallback((playing: boolean) => {
     if (playing) {
       pageAudioRef.current = true;
       vadRef.current.setGated(true);
+      vadRef.current.stopWatchingRoom();
       closeTurn("abandoned");
       if (activeRef.current && canHoldForPage(stateRef.current)) applyState("qari-playing");
       return;
     }
     if (!pageAudioRef.current) return;
     pageAudioRef.current = false;
-    playbackEndedAtRef.current = Date.now();
-    if (stateRef.current === "qari-playing") applyState("waiting");
-  }, [applyState, closeTurn]);
+    // The orchestrator may still be speaking or playing: stay held for it.
+    endHold();
+  }, [applyState, closeTurn, endHold]);
 
   const setChecking = useCallback((checking: boolean) => {
     checkingRef.current = checking;
@@ -773,17 +806,22 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
 
   const pause = useCallback(() => {
     vadRef.current.setGated(true);
+    // The orchestrator is disabled while paused and its run is cancelled
+    // without a release; its hold must not outlive it.
+    clearOrchestratorHold();
     // Abandoned, not submitted: stepping away is not an attempt, and a lesson
     // must never record progress because a learner stopped.
     closeTurn("abandoned");
     applyState("paused");
-  }, [applyState, closeTurn]);
+  }, [applyState, clearOrchestratorHold, closeTurn]);
 
   const resume = useCallback(() => {
     if (stateRef.current === "paused") applyState("waiting");
   }, [applyState]);
 
   const stop = useCallback(() => {
+    clearOrchestratorHold();
+    pageAudioRef.current = false;
     closeTurn("abandoned");
     releaseMicrophone();
     activeRef.current = false;
@@ -792,13 +830,14 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     setScope(null);
     setTurnId(null);
     applyState("idle");
-  }, [applyState, closeTurn, releaseMicrophone]);
+  }, [applyState, clearOrchestratorHold, closeTurn, releaseMicrophone]);
 
   const markSessionLost = useCallback(() => {
     vadRef.current.setGated(true);
+    clearOrchestratorHold();
     closeTurn("abandoned");
     applyState("session-lost");
-  }, [applyState, closeTurn]);
+  }, [applyState, clearOrchestratorHold, closeTurn]);
 
   // Leaving Study, closing the tab, or unmounting for any other reason gives
   // the microphone back. A hands-free feature that leaks a live track is worse

@@ -121,13 +121,24 @@ uncertain line's own tail opened the next turn. Four layers now stop this:
    short, so a one-word answer after "Now you say it" is heard — an opening
    sound that rises from its first frame like a spoken onset
    (`ECHO_ONSET_RISE_RATIO`), and an opening sound that outlasts
-   `postPlaybackEchoMaxMs`.
+   `postPlaybackEchoMaxMs`. The room is also sampled in the beat between
+   playback ending and the microphone opening: a tail is the app's sound still
+   going through that beat, so when the room was quiet just before the open, a
+   sound on the very first frame — even a steady, short word — is the learner.
+   The one case left is a steady word that begins while a tail is still
+   sounding and merges with it under the cap. It is bounded and safe: nothing
+   is submitted or spoken, nothing moves, the turn stays open in its scope, the
+   recording keeps every byte from the open, and the learner's next utterance
+   is heard and submitted with it.
 2. **No speech, no submission (capture).** Silence and the safety cap already
    required detected speech; a manual close now requires it too.
 3. **Superseded audio is silenced (playback).** A newer plan, or disabling,
    cancels a sentence or recording the previous plan is still playing before
    the microphone can re-open. Page audio started from the reciter or word
-   buttons during a hands-free lesson holds capture the same way.
+   buttons during a hands-free lesson holds capture the same way. The
+   orchestrator's hold and the page-audio hold are tracked separately, so when
+   they overlap, capture resumes only after both have ended, whichever stops
+   first.
 4. **A no-speech turn is not an attempt (engine).** A trusted turn whose
    evidence is the server's own "nothing transcribed" marker (`no_transcript`
    for an ayah, `no_arabic_returned`/`transcription_failed` for a focused word)

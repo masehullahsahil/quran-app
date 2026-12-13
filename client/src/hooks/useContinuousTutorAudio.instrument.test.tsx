@@ -265,8 +265,15 @@ describe("VAD and capture lifecycle instrumentation (live pilot Slice 2)", () =>
  */
 describe("the app's own audio is never a learner turn", () => {
   /** The app spoke and stopped; the orchestrator re-opens the microphone. */
-  async function afterPlayback(scope: "ayah" | "word" = "ayah") {
+  /**
+   * The app spoke and stopped; the orchestrator re-opens the microphone.
+   * With `echo`, the app's sound is still in the room through the beat
+   * before the microphone opens — which is what a real tail is: the
+   * speaker's output outlasting the reported end of playback.
+   */
+  async function afterPlayback(scope: "ayah" | "word" = "ayah", echo?: number) {
     await act(async () => { controller.holdForPlayback("coach"); });
+    if (echo !== undefined) { micInput.speech = true; micInput.amplitude = echo; }
     await act(async () => { vi.advanceTimersByTime(1_200); });
     await act(async () => { controller.releasePlayback(); });
     await act(async () => { vi.advanceTimersByTime(350); });
@@ -275,7 +282,7 @@ describe("the app's own audio is never a learner turn", () => {
 
   it("drops an echo tail after playback: silence that follows is never submitted", async () => {
     await mount();
-    await afterPlayback();
+    await afterPlayback("ayah", 28);
     // The last syllable of "Good, continue" is still leaving the speaker.
     micInput.speech = true;
     await act(async () => { vi.advanceTimersByTime(450); });
@@ -292,7 +299,7 @@ describe("the app's own audio is never a learner turn", () => {
 
   it("still hears the learner who recites after the echo has gone", async () => {
     await mount();
-    await afterPlayback();
+    await afterPlayback("ayah", 28);
     micInput.speech = true;
     await act(async () => { vi.advanceTimersByTime(300); });
     micInput.speech = false;
@@ -390,8 +397,10 @@ describe("the app's own audio is never a learner turn", () => {
  * the case a word correction exists for.
  */
 describe("short answers during the echo drain", () => {
-  async function afterPlayback(scope: "ayah" | "word") {
+  /** As above: with `echo`, the app's sound is still in the room at the open. */
+  async function afterPlayback(scope: "ayah" | "word", echo?: number) {
     await act(async () => { controller.holdForPlayback("coach"); });
+    if (echo !== undefined) { micInput.speech = true; micInput.amplitude = echo; }
     await act(async () => { vi.advanceTimersByTime(1_200); });
     await act(async () => { controller.releasePlayback(); });
     await act(async () => { vi.advanceTimersByTime(350); });
@@ -448,7 +457,7 @@ describe("short answers during the echo drain", () => {
 
   it("still drops a fading echo tail that was sounding as the microphone opened", async () => {
     await mount();
-    await afterPlayback("word");
+    await afterPlayback("word", 28);
     // Loudest on the first frame, fading away, then silence.
     await shape([[28, 150], [20, 150], [12, 150], [null, 5_000]]);
     expect(kinds()).not.toContain("vad.turnOpened");
@@ -458,7 +467,7 @@ describe("short answers during the echo drain", () => {
 
   it("still drops a flat echo tail followed by silence", async () => {
     await mount();
-    await afterPlayback("ayah");
+    await afterPlayback("ayah", 28);
     await shape([[28, 450], [null, 6_000]]);
     expect(kinds()).not.toContain("vad.turnOpened");
     expect(submitted).toHaveLength(0);
@@ -476,7 +485,7 @@ describe("short answers during the echo drain", () => {
 
   it("hears a word that follows an echo tail after a short gap", async () => {
     await mount();
-    await afterPlayback("word");
+    await afterPlayback("word", 28);
     // The tail fades, a breath, then the word — before the drain's quiet
     // window would have closed.
     await shape([[28, 200], [null, 200], [28, 450], [null, 1_500]]);
@@ -487,5 +496,159 @@ describe("short answers during the echo drain", () => {
     expect(voiced).toBeGreaterThanOrEqual(400);
     // The tail itself was not counted.
     expect(voiced).toBeLessThan(600);
+  });
+});
+
+/**
+ * PR #149 review: page audio and the orchestrator's own playback can overlap,
+ * and either can stop first. Capture resumes only once both have ended.
+ */
+describe("overlapping app and page audio", () => {
+  const recorderCount = () => FakeRecorder.instances.length;
+
+  it("page audio stopping first does not reopen the mic while the teacher is still speaking", async () => {
+    await mount();
+    await act(async () => { controller.holdForPlayback("coach"); });
+    await act(async () => { controller.setPageAudio(true); });
+    await act(async () => { vi.advanceTimersByTime(800); });
+    // The learner's reciter button audio ends; the teacher is still talking.
+    await act(async () => { controller.setPageAudio(false); });
+    expect(controller.state).toBe("app-speaking");
+    await act(async () => { vi.advanceTimersByTime(350); });
+    await act(async () => { controller.listen("ayah"); });
+    expect(recorderCount()).toBe(0);
+
+    // The teacher finishes: now, and only now, the room is quiet.
+    await act(async () => { controller.releasePlayback(); });
+    expect(controller.state).toBe("waiting");
+    await act(async () => { vi.advanceTimersByTime(350); });
+    await act(async () => { controller.listen("ayah"); });
+    expect(recorderCount()).toBe(1);
+    expect(controller.state).toBe("learner-listening");
+  });
+
+  it("the teacher finishing first does not reopen the mic while page audio is still playing", async () => {
+    await mount();
+    await act(async () => { controller.holdForPlayback("qari"); });
+    await act(async () => { controller.setPageAudio(true); });
+    await act(async () => { vi.advanceTimersByTime(800); });
+    await act(async () => { controller.releasePlayback(); });
+    expect(controller.state).toBe("qari-playing");
+    await act(async () => { vi.advanceTimersByTime(350); });
+    await act(async () => { controller.listen("word"); });
+    expect(recorderCount()).toBe(0);
+
+    await act(async () => { controller.setPageAudio(false); });
+    expect(controller.state).toBe("waiting");
+    await act(async () => { controller.listen("word"); });
+    expect(recorderCount()).toBe(1);
+  });
+
+  it("a qari step stays held when overlapping page audio ends during it", async () => {
+    await mount();
+    await act(async () => { controller.setPageAudio(true); });
+    await act(async () => { controller.holdForPlayback("qari"); });
+    await act(async () => { controller.setPageAudio(false); });
+    expect(controller.state).toBe("qari-playing");
+    await act(async () => { controller.listen("ayah"); });
+    expect(recorderCount()).toBe(0);
+  });
+
+  it("a pause clears the orchestrator's hold so a resumed lesson can listen", async () => {
+    await mount();
+    await act(async () => { controller.holdForPlayback("coach"); });
+    await act(async () => { controller.pause(); });
+    await act(async () => { controller.resume(); });
+    expect(controller.state).toBe("waiting");
+    await act(async () => { controller.listen("ayah"); });
+    expect(recorderCount()).toBe(1);
+  });
+});
+
+/**
+ * The Codex P1 weak spot: a steady-volume short word that starts on the very
+ * first frame after the microphone re-opens. The room is watched in the beat
+ * between playback ending and the microphone opening; a tail is the app's
+ * sound still going through that beat, so a word after a quiet beat is the
+ * learner even at a steady level.
+ */
+describe("a steady short word on the first frame after the mic reopens", () => {
+  async function afterPlayback(scope: "ayah" | "word", echo?: number) {
+    await act(async () => { controller.holdForPlayback("coach"); });
+    if (echo !== undefined) { micInput.speech = true; micInput.amplitude = echo; }
+    await act(async () => { vi.advanceTimersByTime(1_200); });
+    await act(async () => { controller.releasePlayback(); });
+    await act(async () => { vi.advanceTimersByTime(350); });
+    await act(async () => { controller.listen(scope); });
+  }
+  async function shape(steps: Array<[number | null, number]>) {
+    for (const [amplitude, ms] of steps) {
+      micInput.speech = amplitude !== null;
+      micInput.amplitude = amplitude ?? undefined;
+      await act(async () => { vi.advanceTimersByTime(ms); });
+    }
+    micInput.speech = false;
+    micInput.amplitude = undefined;
+  }
+  const ended = () => instrumented.find((entry) => entry.kind === "vad.turnEnded");
+
+  it("is detected and submitted when the room was quiet before the mic opened", async () => {
+    await mount();
+    await afterPlayback("word");
+    // Flat, short, and sounding from the first frame — then a pause.
+    await shape([[28, 450], [null, 1_500]]);
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({ scope: "word", reason: "silence" });
+    expect(ended()?.details.voicedMs as number).toBeGreaterThanOrEqual(400);
+  });
+
+  it("still drops a fading echo that was sounding through the beat before the mic opened", async () => {
+    await mount();
+    await afterPlayback("word", 28);
+    await shape([[28, 100], [18, 150], [10, 150], [null, 5_000]]);
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("keeps silence after an ayah advance quiet: a steady tail through the open, then nothing", async () => {
+    await mount();
+    await afterPlayback("ayah", 28);
+    await shape([[28, 450], [null, 8_000]]);
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(submitted).toHaveLength(0);
+    expect(controller.state).toBe("learner-listening");
+  });
+
+  /**
+   * What remains: a steady word that begins *while* the app's tail is still
+   * in the room, merged with it into one flat sound under the echo cap. It
+   * cannot be told from the tail by level alone, so the detector does not
+   * count it — and that is bounded and safe: nothing is submitted (so nothing
+   * is spoken as uncertain and nothing moves), the turn stays open in the same
+   * scope, the recording keeps every byte from the moment the mic opened, and
+   * the learner's next utterance is heard and submitted with it.
+   */
+  it("bounds the remaining overlap case: no submission, no loop, the next utterance is heard", async () => {
+    await mount();
+    await afterPlayback("word", 28);
+    latest().slice();
+    await shape([[28, 450], [null, 1_500]]);
+    expect(submitted).toHaveLength(0);
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(controller.state).toBe("learner-listening");
+    expect(FakeRecorder.instances).toHaveLength(1);
+
+    // The learner, hearing nothing, says it again: heard, and the one
+    // recording holds both.
+    await shape([[28, 450], [null, 1_500]]);
+    latest().slice();
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].scope).toBe("word");
+    expect(FakeRecorder.instances).toHaveLength(1);
+    expect(await submitted[0].blob.text()).toContain("SILENT-SLICE");
   });
 });

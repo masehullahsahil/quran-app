@@ -73,6 +73,14 @@ export type VoiceActivityController = {
   /** The detector's current state, for a caller's own fail-closed checks. */
   snapshot: () => VoiceActivityState;
   /**
+   * Sample the room (never the detector) from the moment app playback ends
+   * until the next `awaitQuiet` reads it: whether the app's sound was still
+   * in the room right up to the microphone opening is what tells a playback
+   * tail from a learner who starts on the first frame.
+   */
+  watchRoom: () => void;
+  stopWatchingRoom: () => void;
+  /**
    * Wait out the app's own echo before a turn is armed.
    *
    * Samples the analyser without feeding the detector. Only sound already in
@@ -231,6 +239,30 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
 
   const snapshot = useCallback(() => stateRef.current, []);
 
+  /** Recent room levels since app playback ended; newest last. */
+  const roomRef = useRef<VoiceActivitySample[] | null>(null);
+  const roomTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopWatchingRoom = useCallback(() => {
+    if (roomTimerRef.current !== null) {
+      clearInterval(roomTimerRef.current);
+      roomTimerRef.current = null;
+    }
+    roomRef.current = null;
+  }, []);
+  const watchRoom = useCallback(() => {
+    stopWatchingRoom();
+    const frames: VoiceActivitySample[] = [];
+    roomRef.current = frames;
+    roomTimerRef.current = setInterval(() => {
+      const analyser = analyserRef.current;
+      const buffer = bufferRef.current;
+      if (!analyser || !buffer) return;
+      analyser.getByteTimeDomainData(buffer);
+      frames.push({ level: frameLevel(buffer), atMs: now() });
+      if (frames.length > ROOM_WATCH_FRAMES) frames.shift();
+    }, Math.max(10, stateRef.current.config.frameMs));
+  }, [stopWatchingRoom]);
+
   const awaitQuiet = useCallback((
     options: { config: VoiceActivityConfig; quietMs: number; echoMaxMs: number; capMs: number },
     onSettled: (settledBy: "quiet" | "speech" | "cap", replay: VoiceActivitySample[]) => void,
@@ -240,13 +272,22 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     const threshold = enterThreshold(armVoiceActivity(stateRef.current, options.config));
     const startedAt = now();
     const frames: VoiceActivitySample[] = [];
+    // What the room did in the beat between playback ending and now. A tail
+    // is the app's sound still going: loud right up to this moment. When the
+    // room was measured quiet just before the microphone opened, nothing of
+    // the app is left to trail in, so a sound on the very first frame is a
+    // new onset — the learner — even at a steady level.
+    const room = roomRef.current ?? [];
+    stopWatchingRoom();
+    const recent = room.filter((frame) => startedAt - frame.atMs <= ECHO_ONSET_GAP_MS + options.config.frameMs);
+    const roomWentQuiet = recent.length >= 2 && recent.every((frame) => frame.level <= threshold);
     /**
      * The tail: sound already in progress when the microphone opened. Only
      * this can be the app's own audio — it was playing a moment ago. It is the
      * loud run that starts on the first frame, plus any flicker within
      * `onsetGapMs` of it.
      */
-    let tailOpen = true;
+    let tailOpen = !roomWentQuiet;
     let tailEndsAt = -1;
     let tailLoudMs = 0;
     let tailFirstLevel: number | null = null;
@@ -284,6 +325,8 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
         if (loud) {
           quietSince = null;
           const continuesTail = tailOpen && (lastLoudAt === null ? index === 0 : at - lastLoudAt <= onsetGapMs);
+          // (With the room measured quiet first, `tailOpen` is already false:
+          // a first-frame sound goes straight to the learner branch below.)
           if (continuesTail) {
             if (tailFirstLevel === null) tailFirstLevel = measured;
             if (measured > tailPeakLevel) { tailPeakLevel = measured; tailPeakIndex = index; }
@@ -330,11 +373,15 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
       done = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [stopWatchingRoom]);
 
   useEffect(() => release, [release]);
+  useEffect(() => stopWatchingRoom, [stopWatchingRoom]);
 
-  return { supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, awaitQuiet };
+  return {
+    supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, awaitQuiet,
+    watchRoom, stopWatchingRoom,
+  };
 }
 
 /**
@@ -349,6 +396,8 @@ export const ECHO_ONSET_GAP_MS = 100;
  * first frame: a tail fades from its loudest; a word rises from its onset.
  */
 export const ECHO_ONSET_RISE_RATIO = 1.5;
+/** How many recent room frames are kept between playback ending and a turn. */
+const ROOM_WATCH_FRAMES = 20;
 
 function now(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
