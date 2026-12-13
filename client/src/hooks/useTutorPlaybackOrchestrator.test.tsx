@@ -392,3 +392,198 @@ describe("a coaching voice that never reports finishing", () => {
     expect(lastCancel).toBeLessThan(events.indexOf("listen:word"));
   });
 });
+
+describe("a newer turn while the teacher is still speaking", () => {
+  it("silences the superseded sentence before a silent turn re-opens the microphone", async () => {
+    let current: HandsFreePlan = {
+      key: "s1#3",
+      steps: [{ kind: "coach", messageKey: "tutor.uncertain", speak: true }],
+      resume: "ayah",
+      terminal: false,
+    };
+    let state: { line: string | null } = { line: null };
+    function Probe() {
+      state = useTutorPlaybackOrchestrator(baseInput({ plan: current }));
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root?.render(<Probe />); });
+    // The sentence is being spoken (it never reports finishing on its own).
+    await act(async () => { vi.advanceTimersByTime(SILENT_TTS_CHECK_MS - 100); });
+    expect(events).toContain("synth-speak");
+    const cancelsWhileSpeaking = events.filter((event) => event === "synth-cancel").length;
+
+    // A newer turn arrives that says nothing and just listens.
+    current = { key: "s1#4", steps: [], resume: "ayah", terminal: false };
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+
+    const cancels = events
+      .map((event, index) => ({ event, index }))
+      .filter(({ event }) => event === "synth-cancel");
+    expect(cancels.length).toBe(cancelsWhileSpeaking + 1);
+    expect(events).toContain("listen:ayah");
+    expect(cancels[cancels.length - 1].index).toBeLessThan(events.indexOf("listen:ayah"));
+    // The cancelled sentence is not put back on screen over the newer turn.
+    expect(state.line).toBeNull();
+  });
+
+  it("does not cancel anyone else's voice when the lesson was not speaking", async () => {
+    let current: HandsFreePlan = { key: "s1#1", steps: [], resume: "ayah", terminal: false };
+    function Probe() {
+      useTutorPlaybackOrchestrator(baseInput({ plan: current }));
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+    current = { key: "s1#2", steps: [], resume: "ayah", terminal: false };
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+    expect(events).not.toContain("synth-cancel");
+  });
+});
+
+describe("a neural fetch that resolves after its plan is gone", () => {
+  /**
+   * The defect: `cancel()` during the neural fetch found nothing to stop — no
+   * audio existed yet — so when the response landed after a newer plan had
+   * already re-opened the microphone, the stale sentence started playing into
+   * it (or the composite fell through and the browser voice read it). The
+   * fetch below deliberately ignores its abort signal and resolves anyway,
+   * the worst case: the response must still be discarded before playback.
+   */
+  type Ending = "superseded" | "disabled" | "unmounted";
+
+  async function lateFetchAfter(ending: Ending) {
+    (globalThis as { speechSynthesis?: unknown }).speechSynthesis = { ...silentSynthesis, speaking: true };
+    let resolveFetch!: (response: unknown) => void;
+    const fetchGate = new Promise((resolve) => { resolveFetch = resolve; });
+    let fetchSignal: AbortSignal | undefined;
+    let fetchCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/api/coach-speech")) {
+        fetchCalls += 1;
+        fetchSignal = init?.signal ?? undefined;
+        return fetchGate;
+      }
+      return realFetch!(input as RequestInfo, init);
+    }) as typeof fetch;
+    const origCreate = globalThis.URL.createObjectURL;
+    const origRevoke = globalThis.URL.revokeObjectURL;
+    let objectUrls = 0;
+    (globalThis.URL as unknown as { createObjectURL: unknown }).createObjectURL = () => { objectUrls += 1; return "blob:stale"; };
+    (globalThis.URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = () => {};
+    try {
+      let current: HandsFreePlan = {
+        key: "s1#stale-neural",
+        steps: [{ kind: "coach", messageKey: "tutor.uncertain", speak: true }],
+        resume: "ayah",
+        terminal: false,
+      };
+      let enabled = true;
+      let mounted = true;
+      let state: { performing: boolean; line: string | null } = { performing: false, line: null };
+      const Probe = () => {
+        state = useTutorPlaybackOrchestrator(baseInput({ plan: current, enabled }));
+        return null;
+      };
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () => { root?.render(<Probe />); });
+      await act(async () => {});
+      expect(fetchCalls, "the neural fetch should be in flight").toBe(1);
+
+      if (ending === "superseded") {
+        current = { key: "s1#next", steps: [], resume: "ayah", terminal: false };
+        await act(async () => { root?.render(<Probe />); });
+        await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.resumeDelayMs + 50); });
+      } else if (ending === "disabled") {
+        enabled = false;
+        await act(async () => { root?.render(<Probe />); });
+      } else {
+        mounted = false;
+        await act(async () => { root?.unmount(); });
+        root = null;
+      }
+      expect(fetchSignal?.aborted, "the stale fetch is aborted").toBe(true);
+      const eventsBeforeLateResponse = events.length;
+      const listensBefore = events.filter((event) => event.startsWith("listen:"));
+
+      // The response lands anyway, after the plan is gone.
+      await act(async () => {
+        resolveFetch({
+          ok: true,
+          status: 200,
+          blob: () => Promise.resolve(new Blob(["stale-audio"], { type: "audio/mpeg" })),
+        });
+      });
+      await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.playbackTimeoutMs + HANDS_FREE_TIMING.resumeDelayMs + 100); });
+
+      const after = events.slice(eventsBeforeLateResponse);
+      // No audio starts: no neural element, no browser fallback voice.
+      expect(after).not.toContain("audio-play");
+      expect(after).not.toContain("synth-speak");
+      expect(objectUrls).toBe(0);
+      // The microphone is left as it was: nothing re-holds it, nothing
+      // re-opens it a second time.
+      expect(after.filter((event) => event === "hold" || event === "release")).toEqual([]);
+      expect(events.filter((event) => event.startsWith("listen:"))).toEqual(listensBefore);
+      if (mounted) {
+        expect(state.performing).toBe(false);
+        expect(state.line).toBeNull();
+      }
+      return { listensBefore };
+    } finally {
+      (globalThis.URL as unknown as { createObjectURL: unknown }).createObjectURL = origCreate;
+      (globalThis.URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = origRevoke;
+    }
+  }
+
+  it("superseded: the newer plan's microphone stays open and no stale audio starts", async () => {
+    const { listensBefore } = await lateFetchAfter("superseded");
+    expect(listensBefore).toEqual(["listen:ayah"]);
+  });
+
+  it("disabled: no stale audio starts and the microphone is not re-opened", async () => {
+    const { listensBefore } = await lateFetchAfter("disabled");
+    expect(listensBefore).toEqual([]);
+  });
+
+  it("unmounted: no stale audio starts", async () => {
+    await lateFetchAfter("unmounted");
+  });
+});
+
+describe("a superseded run never starts its trusted recording", () => {
+  it("checks the run before playback starts, not only after", async () => {
+    let current: HandsFreePlan = {
+      key: "s1#coach-then-qari",
+      steps: [
+        { kind: "coach", messageKey: "tutor.uncertain", speak: false },
+        { kind: "qari-ayah" },
+      ],
+      resume: "ayah",
+      terminal: false,
+    };
+    function Probe() {
+      useTutorPlaybackOrchestrator(baseInput({ plan: current }));
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root?.render(<Probe />); });
+    // Superseded while the sentence is on screen, before the recording step.
+    current = { key: "s1#next", steps: [], resume: "ayah", terminal: false };
+    await act(async () => { root?.render(<Probe />); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_TIMING.coachDisplayMs + HANDS_FREE_TIMING.resumeDelayMs + 100); });
+    expect(events).not.toContain("audio-play");
+    expect(events.filter((event) => event.startsWith("listen:"))).toEqual(["listen:ayah"]);
+  });
+});

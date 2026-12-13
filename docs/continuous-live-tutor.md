@@ -100,6 +100,70 @@ progress or a correction. The response includes capture, recognition,
 confirmation, and Tutor-action timestamps for future latency measurement, but
 no raw transcript or audio is logged.
 
+## Silence, echo, and turns with no learner speech
+
+Real-device testing on 2026-12-12 found that, after an ayah advance, the app
+said "I couldn't match that to this ayah confidently" while the learner was
+silent. The cause was the app hearing itself: the microphone re-opened 350ms
+after the teacher's "Good, continue", the detector's noise floor had not been
+learning during playback (it is gated), and the tail of that sentence — speaker
+output latency, echo, or a synthesiser reporting `onend` early — opened a
+learner turn. The turn held no learner speech, came back uncertain, and the
+uncertain line's own tail opened the next turn. Four layers now stop this:
+
+1. **Echo drain (capture).** For `postPlaybackWindowMs` after any app playback
+   ends, a new turn starts recording at once but keeps the detector gated.
+   Only sound already in progress on the first frame can be the app's tail,
+   and it is dropped when it fades within `postPlaybackEchoMaxMs` and is
+   followed by `postPlaybackQuietMs` of quiet. Everything else is the learner,
+   and every frame from its onset is replayed into the detector so nothing is
+   clipped: sound that starts after a quiet gap (`ECHO_ONSET_GAP_MS`) — however
+   short, so a one-word answer after "Now you say it" is heard — an opening
+   sound that rises from its first frame like a spoken onset
+   (`ECHO_ONSET_RISE_RATIO`), and an opening sound that outlasts
+   `postPlaybackEchoMaxMs`. The room is also sampled in the beat between
+   playback ending and the microphone opening: a tail is the app's sound still
+   going through that beat, so when the room was quiet just before the open, a
+   sound on the very first frame — even a steady, short word — is the learner.
+   The room samples and the drain clock are forgotten whenever the microphone
+   or the lesson is released (stop, unmount, session loss, Restart), so a quick
+   restart never treats the new session's first sounds as an old tail.
+
+   The one case volume cannot separate is a steady word that begins while a
+   tail is still sounding and merges with it under the cap: "tail, then word"
+   has the same level trace as a slightly longer tail, so any rule that kept
+   the word would keep the tail too, and submitting a tail is the silence loop.
+   It is deliberately not counted, and the behaviour is bounded and safe,
+   pinned by tests at hook and page level: **no submission**, therefore **no
+   uncertain speech** and **no position move**; the turn stays open in its
+   scope; the **recording keeps every byte** from the moment the mic opened;
+   and the learner's **repeat is heard and submitted** with that recording.
+2. **No speech, no submission (capture).** Silence and the safety cap already
+   required detected speech; a manual close now requires it too.
+3. **Superseded audio is silenced (playback).** A newer plan, or disabling,
+   cancels a sentence or recording the previous plan is still playing before
+   the microphone can re-open. Page audio started from the reciter or word
+   buttons during a hands-free lesson holds capture the same way. The
+   orchestrator's hold and the page-audio hold are tracked separately, so when
+   they overlap, capture resumes only after both have ended, whichever stops
+   first.
+   This also covers audio that has not started yet. Each coach sentence is
+   requested with a per-run abort signal. Superseding, disabling or unmounting
+   aborts the neural fetch. A response, blob or decode that arrives later is
+   discarded *before* playback, the composite does not fall back to the
+   browser voice, and a superseded run never loads its trusted recording. So
+   a late network answer cannot sound once capture has re-opened.
+4. **A no-speech turn is not an attempt (engine).** A trusted turn whose
+   evidence is the server's own "nothing transcribed" marker (`no_transcript`
+   for an ayah, `no_arabic_returned`/`transcription_failed` for a focused word)
+   becomes a quiet `listen` with reason `no-learner-speech`: nothing is spoken,
+   `attemptsOnCurrentAyah` is unchanged, the phase, correction and position are
+   unchanged, and the microphone re-opens in the same scope. A turn with some
+   heard words keeps the existing `hold-uncertain` handling.
+
+Uncertain evidence never advances position: only a validated `ayah_completed`
+moves the ayah. No correction threshold or alignment rule changed.
+
 ## Current limitations
 
 This PR supplies the shared/server contract and deterministic orchestration;

@@ -97,6 +97,28 @@ export function useTutorPlaybackOrchestrator(
   /** Bumped by every new plan and by disabling, so an old run stops cleanly. */
   const runRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /**
+   * The run whose sentence the provider is voicing right now, or null.
+   *
+   * A newer plan (or disabling) must silence it: the provider only cancels a
+   * previous utterance when it is asked to speak again, so a plan with no
+   * coach step — a quiet `listen`, a reciter-only step — would otherwise
+   * re-open the microphone while the superseded sentence is still audible,
+   * and the learner's next turn would begin with the app's own voice.
+   * Tracked, rather than cancelling unconditionally, so Study's own coaching
+   * voice is never cut off by a hands-free lesson that was not speaking.
+   */
+  const voicingRunRef = useRef<number | null>(null);
+  /**
+   * Aborts the coach-voice request of the run in flight. Handed to the
+   * provider as `signal`, so a neural fetch, blob or decode that lands after
+   * the plan was superseded, disabled or unmounted is discarded before any
+   * audio starts — `cancel()` alone found nothing to stop while the fetch was
+   * still pending, and the late audio then played into the open microphone.
+   * Scoped to this lesson's own request: aborting it never touches another
+   * caller's voice.
+   */
+  const speechAbortRef = useRef<AbortController | null>(null);
   const latest = useRef(input);
   latest.current = input;
   /**
@@ -145,6 +167,21 @@ export function useTutorPlaybackOrchestrator(
     try { audio.pause(); } catch { /* an element already torn down */ }
   }, []);
 
+  /** Stop anything a superseded run is still making audible. */
+  const silenceSuperseded = useCallback(() => {
+    stopAudio();
+    const pendingSpeech = speechAbortRef.current;
+    speechAbortRef.current = null;
+    try {
+      pendingSpeech?.abort();
+    } catch { /* already aborted */ }
+    if (voicingRunRef.current === null) return;
+    voicingRunRef.current = null;
+    try {
+      providerRef.current?.cancel();
+    } catch { /* a provider already torn down */ }
+  }, [stopAudio]);
+
   /**
    * Play one trusted recording, resolving when it ends — or when it fails.
    *
@@ -158,6 +195,9 @@ export function useTutorPlaybackOrchestrator(
    * actually-audible step is a playback interval for ECHO-01.
    */
   const playTrusted = useCallback((url: string, run: number) => new Promise<boolean>((resolve) => {
+    // Checked before playback starts, not only after: a superseded run never
+    // loads or plays its recording at all.
+    if (runRef.current !== run) { resolve(false); return; }
     const audio = audioRef.current ?? new Audio();
     audioRef.current = audio;
     let settled = false;
@@ -231,6 +271,7 @@ export function useTutorPlaybackOrchestrator(
     const settle = () => {
       if (settled) return;
       settled = true;
+      if (voicingRunRef.current === run) voicingRunRef.current = null;
       if (timer !== undefined) clearTimeout(timer);
       if (silentTimer !== undefined) clearTimeout(silentTimer);
       resolve();
@@ -300,6 +341,10 @@ export function useTutorPlaybackOrchestrator(
         }, SILENT_TTS_CHECK_MS);
       };
       if (runRef.current !== run) settle();
+      if (settled) return;
+      voicingRunRef.current = run;
+      const controller = new AbortController();
+      speechAbortRef.current = controller;
       void provider.speak(
         {
           messageKey: key,
@@ -315,9 +360,14 @@ export function useTutorPlaybackOrchestrator(
             // voice. "server-neural" fetches audio; "browser" speaks it.
             if (providerId === "browser") armSilentCheck();
           },
+          signal: controller.signal,
         },
       ).then((outcome) => {
+        if (speechAbortRef.current === controller) speechAbortRef.current = null;
         if (settled) return;
+        // Superseded: a newer plan cancelled this voice. Its sentence is not
+        // put back on screen over the newer turn.
+        if (runRef.current !== run) { settle(); return; }
         if (!outcome.spoken) {
           // The provider claimed the language but failed at speak time — a
           // neural endpoint that errored, a voice that vanished between the
@@ -349,7 +399,7 @@ export function useTutorPlaybackOrchestrator(
     const plan = input.plan;
     if (!input.enabled || !plan) {
       runRef.current += 1;
-      stopAudio();
+      silenceSuperseded();
       // Only when there is something to clear. Handing React a fresh object on
       // every render would re-render, re-run this effect, and never stop —
       // which is exactly what a paused session did before this guard, because
@@ -367,6 +417,9 @@ export function useTutorPlaybackOrchestrator(
     performedRef.current = plan.key;
 
     runRef.current += 1;
+    // Whatever the previous turn was still saying or playing ends here, before
+    // this turn can re-open the microphone.
+    silenceSuperseded();
     const run = runRef.current;
     const cancelled = () => runRef.current !== run || !latest.current.enabled;
 
@@ -420,12 +473,12 @@ export function useTutorPlaybackOrchestrator(
         msSincePlaybackEnd: Date.now() - playbackEndedAt,
       });
     })();
-  }, [input.plan, input.enabled, playTrusted, speakLine, stopAudio]);
+  }, [input.plan, input.enabled, playTrusted, silenceSuperseded, speakLine]);
 
   useEffect(() => () => {
     runRef.current += 1;
-    stopAudio();
-  }, [stopAudio]);
+    silenceSuperseded();
+  }, [silenceSuperseded]);
 
   return { ...state, unlockAudio };
 }

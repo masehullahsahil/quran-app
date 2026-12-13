@@ -646,3 +646,115 @@ describe("playback never mutates learner Quran state", () => {
     expect(spoken).toHaveLength(1);
   });
 });
+
+describe("a neural request cancelled while its fetch is in flight", () => {
+  /** A fetch that resolves only when told to, ignoring its abort signal. */
+  function gatedFetch() {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const signals: (AbortSignal | undefined)[] = [];
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      await gate;
+      return { ok: true, status: 200, blob: () => Promise.resolve(new Blob(["audio"], { type: "audio/mpeg" })) };
+    });
+    return { fetchImpl: fetchImpl as unknown as typeof fetch, release, signals };
+  }
+
+  it("cancel(): the fetch is aborted and the late response never plays", async () => {
+    const audio = audioHarness();
+    const createAudio = vi.fn(() => audio as never);
+    const { fetchImpl, release, signals } = gatedFetch();
+    const provider = new ServerNeuralCoachSpeechProvider(
+      { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] },
+      fetchImpl,
+      createAudio,
+    );
+    const pending = provider.speak({ messageKey: "tutor.wordMissed", language: "en" });
+    await flushSpeak();
+    provider.cancel();
+    expect(signals[0]?.aborted).toBe(true);
+    release();
+    const outcome = await pending;
+    expect(outcome.spoken).toBe(false);
+    expect(createAudio).not.toHaveBeenCalled();
+    expect(audio.play).not.toHaveBeenCalled();
+  });
+
+  it("the caller's abort signal: same, and a newer request is left alone", async () => {
+    const audio = audioHarness();
+    const createAudio = vi.fn(() => audio as never);
+    const { fetchImpl, release } = gatedFetch();
+    const provider = new ServerNeuralCoachSpeechProvider(
+      { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] },
+      fetchImpl,
+      createAudio,
+    );
+    const controller = new AbortController();
+    const pending = provider.speak({ messageKey: "tutor.wordMissed", language: "en" }, { signal: controller.signal });
+    await flushSpeak();
+    controller.abort();
+    release();
+    expect((await pending).spoken).toBe(false);
+    expect(audio.play).not.toHaveBeenCalled();
+  });
+
+  it("Web Audio: a decode that finishes after cancel() never starts the source", async () => {
+    let finishDecode!: () => void;
+    const source = { buffer: null as unknown, connect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null };
+    const ctx = {
+      state: "running",
+      resume: vi.fn(),
+      decodeAudioData: vi.fn(() => new Promise((resolve) => { finishDecode = () => resolve({}); })),
+      createBufferSource: vi.fn(() => source),
+      destination: {},
+    };
+    vi.stubGlobal("AudioContext", vi.fn(() => ctx));
+    try {
+      const fetchImpl = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: () => Promise.resolve(new Blob(["audio"], { type: "audio/mpeg" })),
+      });
+      const provider = new ServerNeuralCoachSpeechProvider(
+        { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] },
+        fetchImpl as unknown as typeof fetch,
+        () => audioHarness() as never,
+      );
+      provider.unlockAudio();
+      const pending = provider.speak({ messageKey: "tutor.wordMissed", language: "en" });
+      await flushSpeak();
+      expect(ctx.decodeAudioData).toHaveBeenCalled();
+      provider.cancel();
+      finishDecode();
+      expect((await pending).spoken).toBe(false);
+      await flushSpeak();
+      expect(source.start).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("composite: a cancelled neural attempt does not fall through to the browser voice", async () => {
+    const { fetchImpl, release } = gatedFetch();
+    const neural = new ServerNeuralCoachSpeechProvider(
+      { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] },
+      fetchImpl,
+      () => audioHarness() as never,
+    );
+    const composite = createCoachSpeechProvider({
+      providers: [neural, new BrowserCoachSpeechProvider(synthesis, resolveText)],
+    });
+    const attempts: string[] = [];
+    const pending = composite.speak(
+      { messageKey: "tutor.wordMissed", language: "en" },
+      { onProviderAttempt: (id) => { attempts.push(id); } },
+    );
+    await flushSpeak();
+    composite.cancel();
+    release();
+    expect((await pending).spoken).toBe(false);
+    expect(attempts).toEqual(["server-neural"]);
+    expect(spoken).toEqual([]);
+  });
+});

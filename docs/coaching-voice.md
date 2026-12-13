@@ -67,6 +67,10 @@ string-typed parameter anywhere in the speech path**:
 - `cancel()` settles any pending `speak()` as not-spoken, so a cancelled
   voice never leaves a promise hanging — the orchestrator's own backstop
   stays the authority on when the microphone re-opens.
+- `cancel()`, or aborting the request's `signal`, also aborts a neural fetch
+  still in flight. A response, blob or decode that arrives after that is
+  discarded before anything plays, and the composite stops instead of trying
+  the next provider.
 
 ### Browser voice availability, by language
 
