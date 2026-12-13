@@ -75,14 +75,17 @@ export type VoiceActivityController = {
   /**
    * Wait out the app's own echo before a turn is armed.
    *
-   * Samples the analyser without feeding the detector. Settles `"quiet"` once
-   * the level has stayed at or below the speech-on threshold that a turn
-   * armed under `config` would use for `quietMs` in a row: whatever was loud
-   * before that was a short tail of the app's own audio, and is dropped.
-   * Settles `"speech"` once `echoMaxMs` of voiced frames are measured — longer than
-   * a playback tail lasts, so it is the learner — and hands back every frame
-   * since that sound began, so arming with them loses none of it. Settles
-   * `"cap"` after `capMs` regardless. A cancelled wait never calls back.
+   * Samples the analyser without feeding the detector. Only sound already in
+   * progress on the first frame can be the app's own tail. Settles:
+   *  - `"speech"` the moment a sound begins after a quiet gap (the learner
+   *    starting, however short the word), or when the opening sound outlasts
+   *    `echoMaxMs` or rises from its first frame like a spoken onset — with
+   *    every frame from that onset, so arming with them loses none of it;
+   *  - `"quiet"` once the level stays at or below the speech-on threshold a
+   *    turn armed under `config` would use for `quietMs`: a fading opening
+   *    tail is dropped;
+   *  - `"cap"` after `capMs`, with every frame after the tail.
+   * A cancelled wait never calls back.
    */
   awaitQuiet: (
     options: { config: VoiceActivityConfig; quietMs: number; echoMaxMs: number; capMs: number },
@@ -237,17 +240,30 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     const threshold = enterThreshold(armVoiceActivity(stateRef.current, options.config));
     const startedAt = now();
     const frames: VoiceActivitySample[] = [];
+    /**
+     * The tail: sound already in progress when the microphone opened. Only
+     * this can be the app's own audio — it was playing a moment ago. It is the
+     * loud run that starts on the first frame, plus any flicker within
+     * `onsetGapMs` of it.
+     */
+    let tailOpen = true;
+    let tailEndsAt = -1;
+    let tailLoudMs = 0;
+    let tailFirstLevel: number | null = null;
+    let tailPeakLevel = 0;
+    let tailPeakIndex = -1;
+    let lastLoudAt: number | null = null;
     let quietSince: number | null = null;
-    let loudSince: number | null = null;
     let lastAt: number | null = null;
-    /** Voiced time measured, not wall time since the sound began. */
-    let loudMs = 0;
     let done = false;
+    const onsetGapMs = ECHO_ONSET_GAP_MS;
     const finish = (settledBy: "quiet" | "speech" | "cap", replay: VoiceActivitySample[]) => {
       done = true;
       clearInterval(timer);
       onSettled(settledBy, replay);
     };
+    /** Every frame from `index` on: what the detector would have seen. */
+    const from = (index: number) => frames.slice(Math.max(0, index));
     const timer = setInterval(() => {
       if (done) return;
       const analyser = analyserRef.current;
@@ -258,29 +274,56 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
         const measured = frameLevel(buffer);
         setLevel(measured);
         frames.push({ level: measured, atMs: at });
+        const index = frames.length - 1;
         const gap = lastAt === null
           ? options.config.frameMs
           : Math.min(Math.max(at - lastAt, 0), options.config.maxFrameGapMs);
         lastAt = at;
-        if (measured <= threshold) {
-          if (quietSince === null) quietSince = at;
-        } else {
+        const loud = measured > threshold;
+
+        if (loud) {
           quietSince = null;
-          if (loudSince === null) loudSince = at;
-          loudMs += gap;
+          const continuesTail = tailOpen && (lastLoudAt === null ? index === 0 : at - lastLoudAt <= onsetGapMs);
+          if (continuesTail) {
+            if (tailFirstLevel === null) tailFirstLevel = measured;
+            if (measured > tailPeakLevel) { tailPeakLevel = measured; tailPeakIndex = index; }
+            tailLoudMs += gap;
+            tailEndsAt = index;
+            lastLoudAt = at;
+            // Sound that outlasts any playback tail is the learner answering
+            // the instant the microphone opened: nothing of it is lost.
+            if (tailLoudMs >= options.echoMaxMs) { finish("speech", from(0)); return; }
+            return;
+          }
+          // Sound that begins after a quiet moment is not the app's audio
+          // still dying away: it is the learner starting — a short word
+          // included. Every frame from its onset goes to the detector.
+          tailOpen = false;
+          finish("speech", from(index));
+          return;
+        }
+
+        if (quietSince === null) quietSince = at;
+        if (tailOpen && tailFirstLevel !== null && lastLoudAt !== null && at - lastLoudAt > onsetGapMs) {
+          // The opening sound has ended. A playback tail is at its loudest on
+          // the first frame and fades; a word the learner began right away
+          // rises to its peak after its onset. A rising one is the learner.
+          tailOpen = false;
+          if (tailPeakIndex > 0 && tailPeakLevel >= tailFirstLevel * ECHO_ONSET_RISE_RATIO) {
+            finish("speech", from(0));
+            return;
+          }
+        } else if (tailOpen && tailFirstLevel === null) {
+          // Quiet from the first frame: there is no tail to wait out.
+          tailOpen = false;
         }
       }
       if (quietSince !== null && at - quietSince >= options.quietMs) {
-        // The room is quiet: whatever sounded before was the tail.
+        // The room is quiet: the tail, if there was one, is dropped.
         finish("quiet", []);
         return;
       }
-      if (loudSince !== null && loudMs >= options.echoMaxMs) {
-        const from = loudSince;
-        finish("speech", frames.filter((frame) => frame.atMs >= from));
-        return;
-      }
-      if (at - startedAt >= options.capMs) finish("cap", []);
+      if (at - startedAt >= options.capMs) finish("cap", from(tailEndsAt + 1));
     }, Math.max(10, options.config.frameMs));
     return () => {
       if (done) return;
@@ -293,6 +336,19 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
 
   return { supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, awaitQuiet };
 }
+
+/**
+ * Inside the echo drain: a loud frame within this long of the previous one
+ * still belongs to the sound that was playing when the microphone opened; a
+ * longer quiet gap means whatever follows is a new onset — the learner.
+ */
+export const ECHO_ONSET_GAP_MS = 100;
+/**
+ * A sound already in progress when the microphone opened is read as the
+ * learner, not a tail, when it later rises to at least this multiple of its
+ * first frame: a tail fades from its loudest; a word rises from its onset.
+ */
+export const ECHO_ONSET_RISE_RATIO = 1.5;
 
 function now(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();

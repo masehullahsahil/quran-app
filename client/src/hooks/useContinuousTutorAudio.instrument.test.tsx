@@ -47,7 +47,7 @@ class FakeRecorder {
 }
 
 /** Controllable microphone: silence (128) or simulated speech. */
-const micInput = { speech: false };
+const micInput: { speech: boolean; amplitude?: number } = { speech: false };
 
 class FakeAnalyser {
   fftSize = 1024;
@@ -55,8 +55,10 @@ class FakeAnalyser {
   getByteTimeDomainData(buffer: Uint8Array) {
     if (micInput.speech) {
       // Alternating ±28 around the 128 zero line: RMS ≈ 0.22, well above the
-      // 0.08 speech threshold, well below clipping.
-      for (let i = 0; i < buffer.length; i += 1) buffer[i] = i % 2 === 0 ? 100 : 156;
+      // 0.08 speech threshold, well below clipping. `amplitude` overrides it
+      // so a test can shape a rising onset or a fading tail.
+      const amplitude = micInput.amplitude ?? 28;
+      for (let i = 0; i < buffer.length; i += 1) buffer[i] = i % 2 === 0 ? 128 - amplitude : 128 + amplitude;
     } else {
       buffer.fill(128);
     }
@@ -112,6 +114,7 @@ beforeEach(() => {
   instrumented.length = 0;
   FakeRecorder.instances.length = 0;
   micInput.speech = false;
+  micInput.amplitude = undefined;
   withInstrument = true;
   Object.defineProperty(window, "MediaRecorder", { value: FakeRecorder, configurable: true, writable: true });
   (globalThis as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
@@ -378,5 +381,111 @@ describe("the app's own audio is never a learner turn", () => {
     expect(submitted).toHaveLength(0);
     expect(kinds()).not.toContain("vad.turnOpened");
     expect(controller.state).toBe("learner-listening");
+  });
+});
+
+/**
+ * Codex P1 on #149: the echo drain must not swallow a short answer. A learner
+ * who says one short word straight after "Now you say it" and then pauses is
+ * the case a word correction exists for.
+ */
+describe("short answers during the echo drain", () => {
+  async function afterPlayback(scope: "ayah" | "word") {
+    await act(async () => { controller.holdForPlayback("coach"); });
+    await act(async () => { vi.advanceTimersByTime(1_200); });
+    await act(async () => { controller.releasePlayback(); });
+    await act(async () => { vi.advanceTimersByTime(350); });
+    await act(async () => { controller.listen(scope); });
+  }
+  async function shape(steps: Array<[number | null, number]>) {
+    for (const [amplitude, ms] of steps) {
+      micInput.speech = amplitude !== null;
+      micInput.amplitude = amplitude ?? undefined;
+      await act(async () => { vi.advanceTimersByTime(ms); });
+    }
+    micInput.speech = false;
+    micInput.amplitude = undefined;
+  }
+  const ended = () => instrumented.find((entry) => entry.kind === "vad.turnEnded");
+
+  it("detects and submits a short word said right after playback, then a pause", async () => {
+    await mount();
+    await afterPlayback("word");
+    // A beat, then "rabbi" — shorter than any echo cap — then silence.
+    await shape([[null, 150], [28, 450], [null, 1_500]]);
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({ scope: "word", reason: "silence" });
+    // Every frame of the word from its onset reached the detector.
+    expect(ended()?.details.voicedMs as number).toBeGreaterThanOrEqual(400);
+  });
+
+  it("detects a short word that starts on the very first frame and rises like speech", async () => {
+    await mount();
+    await afterPlayback("word");
+    // Sounding as the microphone opens, but rising from its onset: a word,
+    // not a fading tail.
+    await shape([[6, 50], [14, 50], [28, 400], [null, 1_500]]);
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].scope).toBe("word");
+    expect(ended()?.details.voicedMs as number).toBeGreaterThanOrEqual(400);
+  });
+
+  it("keeps the onset of a short ayah answer that follows a brief pause", async () => {
+    await mount();
+    await afterPlayback("ayah");
+    await shape([[null, 200], [28, 500], [null, 2_500]]);
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+    expect(submitted).toHaveLength(1);
+    expect(ended()?.details.voicedMs as number).toBeGreaterThanOrEqual(450);
+  });
+
+  it("still drops a fading echo tail that was sounding as the microphone opened", async () => {
+    await mount();
+    await afterPlayback("word");
+    // Loudest on the first frame, fading away, then silence.
+    await shape([[28, 150], [20, 150], [12, 150], [null, 5_000]]);
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(submitted).toHaveLength(0);
+    expect(controller.state).toBe("learner-listening");
+  });
+
+  it("still drops a flat echo tail followed by silence", async () => {
+    await mount();
+    await afterPlayback("ayah");
+    await shape([[28, 450], [null, 6_000]]);
+    expect(kinds()).not.toContain("vad.turnOpened");
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("does not clip an immediate longer answer", async () => {
+    await mount();
+    await afterPlayback("ayah");
+    await shape([[28, 1_500], [null, 2_200]]);
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+    expect(submitted).toHaveLength(1);
+    expect(ended()?.details.voicedMs as number).toBeGreaterThanOrEqual(1_450);
+  });
+
+  it("hears a word that follows an echo tail after a short gap", async () => {
+    await mount();
+    await afterPlayback("word");
+    // The tail fades, a breath, then the word — before the drain's quiet
+    // window would have closed.
+    await shape([[28, 200], [null, 200], [28, 450], [null, 1_500]]);
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+    expect(submitted).toHaveLength(1);
+    const voiced = ended()?.details.voicedMs as number;
+    expect(voiced).toBeGreaterThanOrEqual(400);
+    // The tail itself was not counted.
+    expect(voiced).toBeLessThan(600);
   });
 });

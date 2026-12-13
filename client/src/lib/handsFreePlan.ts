@@ -368,10 +368,11 @@ export const HANDS_FREE_TIMING = {
    * So for `postPlaybackWindowMs` after playback ends, a newly opened turn
    * records at once (no learner speech is lost) but only arms the detector
    * once the level has stayed below the speech-on threshold for
-   * `postPlaybackQuietMs` — the tail is dropped — or once sound has gone on
-   * for `postPlaybackEchoMaxMs`, longer than any playback tail, in which case
-   * it is the learner answering straight away and every frame of it is given
-   * to the detector. `postPlaybackDrainCapMs` bounds the wait either way.
+   * `postPlaybackQuietMs` — a fading tail that was sounding as the microphone
+   * opened is dropped. Sound that starts after a quiet gap (a short word
+   * included), rises like a spoken onset, or goes on for longer than
+   * `postPlaybackEchoMaxMs` is the learner, and every frame of it from its
+   * onset is given to the detector. `postPlaybackDrainCapMs` bounds the wait.
    * These are pacing settings for the microphone, not recitation thresholds.
    */
   postPlaybackWindowMs: 3_000,

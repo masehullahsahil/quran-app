@@ -1150,3 +1150,28 @@ describe("silence after an ayah advance", () => {
     expect(shownAyah()).toBe("03");
   });
 });
+
+/* ---------- Codex P1: a short word right after "Now you say it" is heard */
+
+describe("a short focused-word answer during the echo drain", () => {
+  it("is detected and submitted as the word attempt", async () => {
+    evaluatorWillReturn(() => review(), () => wordRecognised());
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    await recite();
+    expect(attempts).toEqual(["ayah"]);
+    expect(text()).toContain(en.strings["handsfree.scopeWord"]);
+
+    // A beat after the microphone opens, the learner says "rabbi" — shorter
+    // than the drain's echo cap — and stops.
+    await pump(150, QUIET);
+    await pump(450, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await untilListening();
+
+    expect(attempts).toEqual(["ayah", "word"]);
+    expect(spokenText).toContain(normalizeForSpeech(en.strings["tutor.wordRecognised"]));
+    expect(text()).toContain(en.strings["handsfree.scopeAyah"]);
+  });
+});

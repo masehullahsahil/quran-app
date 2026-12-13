@@ -113,10 +113,15 @@ uncertain line's own tail opened the next turn. Four layers now stop this:
 
 1. **Echo drain (capture).** For `postPlaybackWindowMs` after any app playback
    ends, a new turn starts recording at once but keeps the detector gated.
-   Sound that dies away within `postPlaybackEchoMaxMs` and is followed by
-   `postPlaybackQuietMs` of quiet is the tail and is dropped. Sound that goes on
-   longer is the learner answering straight away; every frame since it began is
-   replayed into the detector, so nothing is clipped.
+   Only sound already in progress on the first frame can be the app's tail,
+   and it is dropped when it fades within `postPlaybackEchoMaxMs` and is
+   followed by `postPlaybackQuietMs` of quiet. Everything else is the learner,
+   and every frame from its onset is replayed into the detector so nothing is
+   clipped: sound that starts after a quiet gap (`ECHO_ONSET_GAP_MS`) — however
+   short, so a one-word answer after "Now you say it" is heard — an opening
+   sound that rises from its first frame like a spoken onset
+   (`ECHO_ONSET_RISE_RATIO`), and an opening sound that outlasts
+   `postPlaybackEchoMaxMs`.
 2. **No speech, no submission (capture).** Silence and the safety cap already
    required detected speech; a manual close now requires it too.
 3. **Superseded audio is silenced (playback).** A newer plan, or disabling,
