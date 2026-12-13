@@ -217,3 +217,58 @@ describe("an open stream is not reopened by a new mutation object either", () =>
     expect(latest?.open).toBe(true);
   });
 });
+
+describe("a revision that advanced while the lost request was pending", () => {
+  /** An ingest answer the test releases when it chooses. */
+  function deferIngest() {
+    let release: (value: unknown) => void = () => {};
+    ingestImpl = () => new Promise((resolve) => { release = resolve; });
+    return { release: (value: unknown) => release(value) };
+  }
+
+  it("opens a stream for the current revision once the old stream is closed as lost", async () => {
+    await mount(input());
+    expect(startLiveCalls).toEqual([{ sessionId: "session-1", revision: 1 }]);
+    const pending = deferIngest();
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(6);
+
+    // The tutor moves on while the revision-1 chunk is still in flight. The
+    // old stream still holds the hook, so nothing opens yet.
+    await rerender(input({ reference: { sessionId: "session-1", revision: 2 } }));
+    expect(startLiveCalls).toHaveLength(1);
+
+    await act(async () => { pending.release(lostStreamAnswer()); });
+    await flush(8);
+    expect(startLiveCalls).toEqual([
+      { sessionId: "session-1", revision: 1 },
+      { sessionId: "session-1", revision: 2 },
+    ]);
+    expect(latest?.open).toBe(true);
+
+    // Later re-renders with fresh mutation objects open nothing more.
+    for (let i = 0; i < 3; i += 1) await rerender();
+    expect(startLiveCalls).toHaveLength(2);
+  });
+
+  it("does not reopen the revision the lost request named", async () => {
+    await mount(input());
+    await rerender(input({ reference: { sessionId: "session-1", revision: 2 } }));
+    expect(startLiveCalls).toHaveLength(1);
+
+    // This chunk names revision 2 and is answered lost: revision 2 is the lost key.
+    const pending = deferIngest();
+    await act(async () => { latest?.sendInterim(chunk()); });
+    await flush(6);
+    await act(async () => { pending.release(lostStreamAnswer()); });
+    await flush(8);
+    for (let i = 0; i < 3; i += 1) await rerender();
+    expect(startLiveCalls).toHaveLength(1);
+    expect(latest?.open).toBe(false);
+
+    // The next revision may open.
+    await rerender(input({ reference: { sessionId: "session-1", revision: 3 } }));
+    expect(startLiveCalls.at(-1)).toEqual({ sessionId: "session-1", revision: 3 });
+    expect(latest?.open).toBe(true);
+  });
+});

@@ -252,6 +252,13 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
    */
   const lostForRef = useRef<string | null>(null);
   /**
+   * Bumped when a stream is closed as lost, so the open effect runs again. A
+   * revision that advanced while the lost request was pending is a new key
+   * that could not open then (the old stream still held `streamIdRef`); it
+   * opens now. The lost key itself never does.
+   */
+  const [lostCount, setLostCount] = useState(0);
+  /**
    * The open call, held by reference. `useMutation` may hand back a new object
    * on any render; that must not count as a reason to open a stream again.
    */
@@ -299,6 +306,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
   const handleAnswer = useCallback((
     answer: NonNullable<Awaited<ReturnType<NonNullable<typeof ingest>["mutateAsync"]>>>,
     meta: LiveAnswerMeta,
+    requestSession: LiveSessionReference,
   ) => {
     appliedSequenceRef.current = answer.acknowledgement.appliedSequence;
     setChannel(answer.nextChannel);
@@ -323,8 +331,11 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         appliedSequence: answer.acknowledgement.appliedSequence,
         attempt: meta.sendAttempt,
       });
-      lostForRef.current = openedForRef.current;
+      // The lost key is the session+revision the request named — the one the
+      // server reported lost — not whatever the page has moved on to since.
+      lostForRef.current = `${requestSession.sessionId}#${requestSession.revision}`;
       closeStream();
+      setLostCount((count) => count + 1);
       latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement }, meta);
       return;
     }
@@ -414,7 +425,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
             responseReceivedAtMs: receivedAtMs,
             acknowledgementStatus: answer.acknowledgement.status,
             appliedSequence: answer.acknowledgement.appliedSequence,
-          });
+          }, request.payload.session);
         }
       })
       .catch((error: unknown) => {
@@ -528,7 +539,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         streamIdRef.current = null;
         setOpen(false);
       });
-  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, canStartLive, closeStream, setChannel]);
+  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, canStartLive, lostCount, closeStream, setChannel]);
 
   useEffect(() => () => closeStream(), [closeStream]);
 
