@@ -622,15 +622,21 @@ describe("a steady short word on the first frame after the mic reopens", () => {
   });
 
   /**
-   * What remains: a steady word that begins *while* the app's tail is still
-   * in the room, merged with it into one flat sound under the echo cap. It
-   * cannot be told from the tail by level alone, so the detector does not
-   * count it — and that is bounded and safe: nothing is submitted (so nothing
-   * is spoken as uncertain and nothing moves), the turn stays open in the same
-   * scope, the recording keeps every byte from the moment the mic opened, and
-   * the learner's next utterance is heard and submitted with it.
+   * The one case volume cannot separate: a steady word that begins *while*
+   * the app's tail is still in the room, merged with it into one flat sound
+   * under the echo cap. The level trace of "tail, then word" is identical to
+   * "a slightly longer tail", so any rule that kept the word would also keep
+   * the tail — and submitting a tail is the silence loop (an Arabic-language
+   * teacher line can even transcribe as Arabic words and come back uncertain).
+   * So it is deliberately not counted, and the behaviour is bounded and safe:
+   *  - no submission (no request reaches the trusted route);
+   *  - therefore no uncertain speech and no position move (pinned at page
+   *    level in Home.handsfree "a short word blended into the echo");
+   *  - the turn stays open in the same scope, with one recorder;
+   *  - the recording keeps every byte from the moment the mic opened;
+   *  - the learner's repeat is heard and submitted, with that recording.
    */
-  it("bounds the remaining overlap case: no submission, no loop, the next utterance is heard", async () => {
+  it("blended steady short word during echo: not submitted, recording retained, repeat submitted", async () => {
     await mount();
     await afterPlayback("word", 28);
     latest().slice();
@@ -650,5 +656,64 @@ describe("a steady short word on the first frame after the mic reopens", () => {
     expect(submitted[0].scope).toBe("word");
     expect(FakeRecorder.instances).toHaveLength(1);
     expect(await submitted[0].blob.text()).toContain("SILENT-SLICE");
+  });
+});
+
+/**
+ * Codex on #149: releasing the microphone or the lesson must forget the last
+ * playback. Otherwise a stop-and-quick-restart reads the new session's first
+ * sounds as the old session's playback tail and swallows them.
+ */
+describe("a restart forgets the previous session's playback", () => {
+  async function playedThenReleased() {
+    await act(async () => { controller.holdForPlayback("coach"); });
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    await act(async () => { controller.releasePlayback(); });
+    await act(async () => { vi.advanceTimersByTime(200); });
+  }
+  async function learnerSaysAWordAtTheOpen(scope: "word" | "ayah") {
+    // The new lesson's room is already sounding — the learner has begun —
+    // and runs straight on into a short, steady word as the mic opens.
+    micInput.speech = true;
+    await act(async () => { vi.advanceTimersByTime(200); });
+    await act(async () => { controller.listen(scope); });
+    await act(async () => { vi.advanceTimersByTime(450); });
+    micInput.speech = false;
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    latest().finish();
+    await act(async () => { vi.advanceTimersByTime(10); });
+  }
+
+  it("stop and a quick restart: no drain, the first word of the new session is heard", async () => {
+    await mount();
+    await playedThenReleased();
+    await act(async () => { controller.stop(); });
+    await act(async () => { await controller.start(); });
+    await learnerSaysAWordAtTheOpen("word");
+
+    expect(submitted).toHaveLength(1);
+    const opened = instrumented.find((entry) => entry.kind === "vad.turnOpened");
+    // Armed at once: the detector heard the word from its first frames.
+    expect(opened?.details.msSinceArmed as number).toBeLessThanOrEqual(200);
+  });
+
+  it("Restart after a lost session on the kept microphone: no drain either", async () => {
+    await mount();
+    await playedThenReleased();
+    await act(async () => { controller.markSessionLost(); });
+    await act(async () => { await controller.start(); });
+    expect(controller.state).toBe("waiting");
+    await learnerSaysAWordAtTheOpen("word");
+
+    expect(submitted).toHaveLength(1);
+  });
+
+  it("an ordinary reopen after playback still drains", async () => {
+    await mount();
+    await playedThenReleased();
+    await learnerSaysAWordAtTheOpen("word");
+    // The same sound, with the app's playback just ended and the room loud
+    // through the open, is the bounded tail case: not submitted.
+    expect(submitted).toHaveLength(0);
   });
 });

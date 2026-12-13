@@ -519,10 +519,22 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const vadRef = useRef(vad);
   vadRef.current = vad;
 
+  /**
+   * Forget the last playback: its drain clock and the room samples taken
+   * after it. Called whenever the microphone or the lesson is let go, so a
+   * stop-and-quick-restart (or a Restart after a lost session) cannot treat
+   * the new session's first sounds as the old session's playback tail.
+   */
+  const forgetPlayback = useCallback(() => {
+    playbackEndedAtRef.current = null;
+    vadRef.current?.stopWatchingRoom();
+  }, []);
+
   const releaseMicrophone = useCallback(() => {
     stopInterimTimer();
     const turn = openTurnRef.current;
     turn?.cancelDrain?.();
+    forgetPlayback();
     vadRef.current?.release();
     if (turn?.recorder && turn.recorder.state !== "inactive") {
       try { turn.recorder.stop(); } catch { /* already stopped */ }
@@ -534,10 +546,13 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     });
     streamRef.current = null;
     openTurnRef.current = null;
-  }, [stopInterimTimer]);
+  }, [forgetPlayback, stopInterimTimer]);
 
   const start = useCallback(async (): Promise<boolean> => {
     if (streamRef.current) {
+      // A restart on the kept microphone is a new lesson: nothing the old
+      // one played is a tail for it.
+      forgetPlayback();
       activeRef.current = true;
       setActive(true);
       // A session-loss recovery deliberately keeps the microphone stream open
@@ -585,7 +600,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     setActive(true);
     applyState("waiting");
     return true;
-  }, [applyState, releaseMicrophone]);
+  }, [applyState, forgetPlayback, releaseMicrophone]);
 
   /**
    * Cut one rolling chunk from the turn as it stands.
@@ -835,9 +850,10 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const markSessionLost = useCallback(() => {
     vadRef.current.setGated(true);
     clearOrchestratorHold();
+    forgetPlayback();
     closeTurn("abandoned");
     applyState("session-lost");
-  }, [applyState, clearOrchestratorHold, closeTurn]);
+  }, [applyState, clearOrchestratorHold, closeTurn, forgetPlayback]);
 
   // Leaving Study, closing the tab, or unmounting for any other reason gives
   // the microphone back. A hands-free feature that leaks a live track is worse

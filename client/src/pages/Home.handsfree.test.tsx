@@ -1175,3 +1175,46 @@ describe("a short focused-word answer during the echo drain", () => {
     expect(text()).toContain(en.strings["handsfree.scopeAyah"]);
   });
 });
+
+/* ------ the one case volume cannot separate: a word blended into the echo */
+
+describe("a short word blended into the echo", () => {
+  it("is not submitted or spoken as uncertain, nothing moves, and the repeat is submitted", async () => {
+    evaluatorWillReturn(ayahCompleted, () => review({
+      corrections: [], correctionSession: null, transcript: "الرحمن الرحيم",
+      verseFollowing: follow({
+        currentAyah: AYAH_NUMBER + 1, expectedWordIndex: 2, lastCompletedAyah: AYAH_NUMBER,
+        state: "following", attemptsOnCurrentAyah: 1, evidence: "partial", nextAyah: AYAH_NUMBER + 2,
+        correctionFocus: null, reason: "partial_progress",
+      }),
+    }));
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    await recite();
+    expect(attempts).toEqual(["ayah"]);
+    expect(container.querySelector(".study-index")?.textContent).toBe("03");
+    const spokenBefore = spokenText.length;
+
+    // A steady sound from the first frame, shorter than the echo cap — the
+    // tail and a word said over it are one flat trace — then a pause.
+    await pump(450, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+
+    expect(attempts).toEqual(["ayah"]);
+    expect(spokenText.length).toBe(spokenBefore);
+    expect(spokenText).not.toContain(normalizeForSpeech(en.strings["tutor.uncertain"]));
+    expect(container.querySelector(".study-index")?.textContent).toBe("03");
+    expect(stateLine()).toContain(en.strings["handsfree.stateListening"]);
+
+    // The learner says it again after a breath: heard and submitted. (That
+    // the one recording keeps the first sound too is pinned in the capture
+    // hook's tests, where the recorder's bytes are visible.)
+    await pump(450, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    expect(await until(() => attempts.length === 2)).toBe(true);
+    expect(attempts).toEqual(["ayah", "ayah"]);
+    expect(spokenText).not.toContain(normalizeForSpeech(en.strings["tutor.uncertain"]));
+    expect(container.querySelector(".study-index")?.textContent).toBe("03");
+  });
+});

@@ -216,29 +216,6 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     gatedRef.current = gated;
   }, []);
 
-  const release = useCallback(() => {
-    stopTimer();
-    try {
-      sourceRef.current?.disconnect?.();
-      analyserRef.current?.disconnect?.();
-    } catch { /* a context already closed by the browser */ }
-    sourceRef.current = null;
-    analyserRef.current = null;
-    bufferRef.current = null;
-    streamRef.current = null;
-    const context = contextRef.current;
-    contextRef.current = null;
-    // Closed rather than suspended: the session is over, and an open context
-    // holds hardware the learner did not ask us to keep.
-    try { void context?.close?.(); } catch { /* already closed */ }
-    stateRef.current = createVoiceActivityState();
-    phaseRef.current = "idle";
-    setPhase("idle");
-    setLevel(0);
-  }, [stopTimer]);
-
-  const snapshot = useCallback(() => stateRef.current, []);
-
   /** Recent room levels since app playback ended; newest last. */
   const roomRef = useRef<VoiceActivitySample[] | null>(null);
   const roomTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -262,6 +239,33 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
       if (frames.length > ROOM_WATCH_FRAMES) frames.shift();
     }, Math.max(10, stateRef.current.config.frameMs));
   }, [stopWatchingRoom]);
+
+  const release = useCallback(() => {
+    stopTimer();
+    // Room samples belong to the microphone being released. A quick restart
+    // must never read them as the tail of playback from the old session.
+    stopWatchingRoom();
+    try {
+      sourceRef.current?.disconnect?.();
+      analyserRef.current?.disconnect?.();
+    } catch { /* a context already closed by the browser */ }
+    sourceRef.current = null;
+    analyserRef.current = null;
+    bufferRef.current = null;
+    streamRef.current = null;
+    const context = contextRef.current;
+    contextRef.current = null;
+    // Closed rather than suspended: the session is over, and an open context
+    // holds hardware the learner did not ask us to keep.
+    try { void context?.close?.(); } catch { /* already closed */ }
+    stateRef.current = createVoiceActivityState();
+    phaseRef.current = "idle";
+    setPhase("idle");
+    setLevel(0);
+  }, [stopTimer, stopWatchingRoom]);
+
+  const snapshot = useCallback(() => stateRef.current, []);
+
 
   const awaitQuiet = useCallback((
     options: { config: VoiceActivityConfig; quietMs: number; echoMaxMs: number; capMs: number },
