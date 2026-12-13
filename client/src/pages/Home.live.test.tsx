@@ -756,6 +756,10 @@ describe("a lesson the server no longer has", () => {
     await startLiveTutor();
     await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
     await until(() => interimChunks().length > 0);
+    const lostSession = (callsTo("recitation.startLive")[0]?.input.session ?? {}) as { sessionId?: string };
+    const lostStreamId = callsTo("recitation.ingestLiveAudio")[0]?.input.streamId;
+    expect(lostStreamId).toEqual(expect.any(String));
+    const opensBeforeLoss = callsTo("recitation.startLive").length;
 
     // The process-local session and stream are gone — a serverless instance was
     // recycled mid-lesson.
@@ -775,6 +779,10 @@ describe("a lesson the server no longer has", () => {
     expect(await until(() => inState("session-lost")(), 3_000)).toBe(true);
     expect(stateLine()).toContain(en.strings["handsfree.stateReconnect"]);
     expect(container.querySelector(".handsfree-lost")).toBeTruthy();
+    // Reached through the real lost-tutor answer to the finalised turn, and
+    // fail-closed: no stream was re-opened for the lesson the server lost.
+    expect(callsTo("recitation.evaluateWithTutor")).toHaveLength(1);
+    expect(callsTo("recitation.startLive")).toHaveLength(opensBeforeLoss);
 
     // The Quran did not move and nothing was marked complete.
     expect(container.querySelector(".study-index")?.textContent).toBe("02");
@@ -789,6 +797,73 @@ describe("a lesson the server no longer has", () => {
     expect(await until(() => inState("learner-listening")() || inState("learner-speaking")(), 3_000)).toBe(true);
     expect(inState("session-lost")()).toBe(false);
     expect(callsTo("recitation.startLive").length).toBeGreaterThan(streamsBeforeRestart);
+    expect(container.querySelector(".study-index")?.textContent).toBe("02");
+    // The fresh lesson is a different server session, and live streaming is
+    // back on it: rolling chunks flow to the newly opened stream.
+    const reopened = callsTo("recitation.startLive").at(-1)?.input.session as { sessionId?: string } | undefined;
+    expect(reopened?.sessionId).toBeTruthy();
+    expect(reopened?.sessionId).not.toBe(lostSession.sessionId);
+    const chunksBefore = callsTo("recitation.ingestLiveAudio").length;
+    await pump(HANDS_FREE_TIMING.interimChunkMs * 2 + 200, VOICE);
+    expect(await until(() => callsTo("recitation.ingestLiveAudio").length > chunksBefore)).toBe(true);
+    const restartedStreamId = callsTo("recitation.ingestLiveAudio").at(-1)?.input.streamId;
+    expect(restartedStreamId).toEqual(expect.any(String));
+    expect(restartedStreamId).not.toBe(lostStreamId);
+  });
+});
+
+/**
+ * Antigravity High on #147: the loss arrives on a finalised turn, before any
+ * rolling chunk was answered `lost-stream`. A brief turn, shorter than one
+ * interim slice, streams nothing at all, so the browser still holds the old
+ * stream id when Restart opens the new lesson.
+ */
+describe("restart after a brief finalised turn was answered lost", () => {
+  it("opens a fresh stream for the new lesson and streams to it, never the old one", async () => {
+    transcripts = ["الحمد", "الحمد لله", "الحمد", "الحمد لله"];
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    expect(callsTo("recitation.startLive")).toHaveLength(1);
+    const lostSession = (callsTo("recitation.startLive")[0]?.input.session ?? {}) as { sessionId?: string };
+
+    // A brief turn. Its one rolling chunk reaches the live server and is
+    // answered normally…
+    await pump(600, VOICE);
+    await pump(HANDS_FREE_TIMING.interimChunkMs - 400, QUIET);
+    expect(await until(() => callsTo("recitation.ingestLiveAudio").length === 1)).toBe(true);
+    await settle(4);
+    const oldStreamId = callsTo("recitation.ingestLiveAudio")[0]?.input.streamId;
+
+    // …then the server is recycled, and the loss arrives on the finalised
+    // turn. No chunk is ever answered `lost-stream` first, so the browser
+    // still holds the old stream when Restart opens the new lesson.
+    resetLiveTutorSessionsForTests();
+    resetContinuousTutorStreamsForTests();
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs, QUIET);
+    expect(await until(() => inState("session-lost")(), 3_000)).toBe(true);
+    expect(callsTo("recitation.evaluateWithTutor")).toHaveLength(1);
+    expect(callsTo("recitation.ingestLiveAudio")).toHaveLength(1);
+    expect(callsTo("recitation.startLive")).toHaveLength(1);
+
+    await click(container.querySelector<HTMLButtonElement>(".handsfree-restart"));
+    expect(await until(() => inState("learner-listening")() || inState("learner-speaking")(), 3_000)).toBe(true);
+    // A fresh stream, for the new lesson.
+    expect(await until(() => callsTo("recitation.startLive").length === 2)).toBe(true);
+    const restarted = callsTo("recitation.startLive")[1]?.input.session as { sessionId?: string };
+    expect(restarted.sessionId).toBeTruthy();
+    expect(restarted.sessionId).not.toBe(lostSession.sessionId);
+
+    // Rolling audio on the new lesson goes to its own stream under its own
+    // session, and nothing marks the new lesson lost.
+    await pump(HANDS_FREE_TIMING.interimChunkMs * 2 + 200, VOICE);
+    expect(await until(() => callsTo("recitation.ingestLiveAudio").length > 1)).toBe(true);
+    for (const call of callsTo("recitation.ingestLiveAudio").slice(1)) {
+      expect((call.input.session as { sessionId: string }).sessionId).toBe(restarted.sessionId);
+      expect(call.input.streamId).not.toBe(oldStreamId);
+    }
+    expect(inState("session-lost")()).toBe(false);
+    expect(container.querySelector(".handsfree-lost")).toBeNull();
     expect(container.querySelector(".study-index")?.textContent).toBe("02");
   });
 });

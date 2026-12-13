@@ -54,8 +54,6 @@ class DeterministicFileReader {
 }
 
 let startLiveImpl: () => Promise<unknown> = () => Promise.resolve(startLiveAnswer);
-// Stable like a memoised mutation, so a closed stream is not re-opened by a re-render.
-const stableStartLive = { mutateAsync: () => startLiveImpl() };
 const startLiveAnswer = {
   stream: { streamId: "stream-1", lastSequence: 0 },
   nextChannel: "keep-listening" as const,
@@ -65,7 +63,7 @@ const startLiveAnswer = {
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     recitation: {
-      startLive: { useMutation: () => stableStartLive },
+      startLive: { useMutation: () => ({ mutateAsync: () => startLiveImpl() }) },
       ingestLiveAudio: { useMutation: () => ({ mutateAsync: (payload: unknown) => ingestImpl(payload) }) },
     },
   },

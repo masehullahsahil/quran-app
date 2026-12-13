@@ -245,6 +245,38 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
   const openedForRef = useRef<string | null>(null);
   /** Set once the live path has been given up on for this session. */
   const abandonedRef = useRef(false);
+  /**
+   * The session+revision whose stream the server reported lost. Fail closed:
+   * no new stream is opened for it; a new session or revision may open one.
+   * Kept apart from `openedForRef`, which `closeStream` clears.
+   */
+  const lostForRef = useRef<string | null>(null);
+  /**
+   * Bumped when a stream is closed as lost, so the open effect runs again. A
+   * revision that advanced while the lost request was pending is a new key
+   * that could not open then (the old stream still held `streamIdRef`); it
+   * opens now. The lost key itself never does.
+   */
+  const [lostCount, setLostCount] = useState(0);
+  /**
+   * The tutor session every piece of stream state above belongs to: the open
+   * stream, its sequence, an outstanding request, an abandonment, a lost key.
+   * A stream is bound server-side to one session, so when the session changes
+   * — Restart after the server lost the lesson opens `session-2#1` — all of it
+   * is reset before anything is opened or sent for the new session. Without
+   * this the old stream id held the hook (no open for the new session) and the
+   * next chunk paired the old stream id with the new session.
+   */
+  const boundSessionRef = useRef<string | null>(null);
+  /** Bumped by every close, so an open answer from before it is ignored. */
+  const openGenerationRef = useRef(0);
+  /**
+   * The open call, held by reference. `useMutation` may hand back a new object
+   * on any render; that must not count as a reason to open a stream again.
+   */
+  const startLiveRef = useRef(startLive?.mutateAsync);
+  startLiveRef.current = startLive?.mutateAsync;
+  const canStartLive = Boolean(startLive?.mutateAsync);
   const latest = useRef(input);
   latest.current = input;
 
@@ -262,6 +294,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
 
   const closeStream = useCallback(() => {
     clearRetry();
+    openGenerationRef.current += 1;
     streamIdRef.current = null;
     appliedSequenceRef.current = 0;
     sentCountRef.current = 0;
@@ -286,7 +319,16 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
   const handleAnswer = useCallback((
     answer: NonNullable<Awaited<ReturnType<NonNullable<typeof ingest>["mutateAsync"]>>>,
     meta: LiveAnswerMeta,
+    requestSession: LiveSessionReference,
   ) => {
+    // An answer for a stream this hook no longer holds — the session changed,
+    // or the stream was closed, while the request was in flight — says
+    // nothing about the current stream. It must not move its sequence, close
+    // it, or mark the current session lost.
+    if (meta.streamId !== streamIdRef.current) {
+      latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement }, meta);
+      return;
+    }
     appliedSequenceRef.current = answer.acknowledgement.appliedSequence;
     setChannel(answer.nextChannel);
 
@@ -310,7 +352,11 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         appliedSequence: answer.acknowledgement.appliedSequence,
         attempt: meta.sendAttempt,
       });
+      // The lost key is the session+revision the request named — the one the
+      // server reported lost — not whatever the page has moved on to since.
+      lostForRef.current = `${requestSession.sessionId}#${requestSession.revision}`;
       closeStream();
+      setLostCount((count) => count + 1);
       latest.current.onEvent({ type: "not-applied", acknowledgement: answer.acknowledgement }, meta);
       return;
     }
@@ -369,12 +415,17 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         streamId: streamIdForTrace,
       },
     });
+    /** Whether this request still belongs to the stream the hook holds. */
+    const current = () => streamIdRef.current === streamIdForTrace;
     void Promise.resolve(mutate(request.payload))
       .then((answer) => {
         const receivedAtMs = Date.now();
-        // Resolved, whatever it says. The request is no longer unknown.
-        unresolvedRef.current = null;
-        setAwaitingAnswer(false);
+        // Resolved, whatever it says. The request is no longer unknown — but
+        // only the current stream's bookkeeping is this request's to clear.
+        if (current()) {
+          unresolvedRef.current = null;
+          setAwaitingAnswer(false);
+        }
         emitAttemptTrace(latest.current.onAttemptTrace, {
           ...traceIds,
           stage: "submission.responded",
@@ -400,11 +451,14 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
             responseReceivedAtMs: receivedAtMs,
             acknowledgementStatus: answer.acknowledgement.status,
             appliedSequence: answer.acknowledgement.appliedSequence,
-          });
+          }, request.payload.session);
         }
       })
       .catch((error: unknown) => {
         request.attempts += 1;
+        // A request for a stream already closed (or a previous session's) is
+        // not retried and cannot abandon the stream that replaced it.
+        if (!current()) return;
         emitAttemptTrace(latest.current.onAttemptTrace, {
           ...traceIds,
           stage: "submission.failed",
@@ -443,7 +497,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         }, LIVE_RETRY.delayMs);
       })
       .finally(() => {
-        inFlightRef.current = false;
+        if (current()) inFlightRef.current = false;
       });
   }, [clearRetry, closeStream, handleAnswer, ingest]);
 
@@ -462,25 +516,46 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
    */
   useEffect(() => {
     const reference = input.reference;
-    if (!input.enabled || !reference || !startLive?.mutateAsync || abandonedRef.current) {
-      if (!input.enabled || !reference) {
+    const startLiveCall = startLiveRef.current;
+    if (!input.enabled || !reference) {
+      abandonedRef.current = false;
+      lostForRef.current = null;
+      boundSessionRef.current = null;
+      setInterimAbandoned(false);
+      closeStream();
+      return;
+    }
+    if (boundSessionRef.current !== reference.sessionId) {
+      // A different tutor session: nothing from the previous one carries
+      // over. Its stream is closed (and any request still in flight for it
+      // is ignored when it answers), its abandonment and lost key are
+      // forgotten, and the new session opens its own stream below.
+      // Fail-closed is per session+revision and stays so: the lost key named
+      // the old session, which this lesson no longer is.
+      if (boundSessionRef.current !== null) {
         abandonedRef.current = false;
+        lostForRef.current = null;
         setInterimAbandoned(false);
         closeStream();
       }
-      return;
+      boundSessionRef.current = reference.sessionId;
     }
+    if (!startLiveCall || abandonedRef.current) return;
     const key = `${reference.sessionId}#${reference.revision}`;
-    if (openedForRef.current === key || streamIdRef.current) return;
+    if (openedForRef.current === key || lostForRef.current === key || streamIdRef.current) return;
     openedForRef.current = key;
     // A new session gets a clean indicator; a previous abandonment must not
     // linger into a lesson that has a working stream again.
     setInterimAbandoned(false);
 
     const openRequestedAtMs = Date.now();
-    void Promise.resolve(startLive.mutateAsync({ session: reference }))
+    const generation = openGenerationRef.current;
+    void Promise.resolve(startLiveCall({ session: reference }))
       .then((answer) => {
         if (!answer) return;
+        // Closed (a session change, a loss, disabling) since this open was
+        // asked for: its stream belongs to a lesson the hook has left.
+        if (openGenerationRef.current !== generation) return;
         latest.current.onInstrument?.("stream.opened", {
           outcome: answer.stream ? "opened" : "no-stream",
           streamId: answer.stream?.streamId,
@@ -503,6 +578,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         setChannel(answer.nextChannel);
       })
       .catch(() => {
+        if (openGenerationRef.current !== generation) return;
         latest.current.onInstrument?.("stream.opened", {
           outcome: "failed",
           elapsedMs: Date.now() - openRequestedAtMs,
@@ -512,7 +588,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         streamIdRef.current = null;
         setOpen(false);
       });
-  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, startLive, closeStream, setChannel]);
+  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, canStartLive, lostCount, closeStream, setChannel]);
 
   useEffect(() => () => closeStream(), [closeStream]);
 
@@ -532,6 +608,9 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
     const streamId = streamIdRef.current;
     const reference = latest.current.reference;
     if (!streamId || !reference || !ingest?.mutateAsync) return skip("no-stream");
+    // The stream is bound to one session. A chunk is never sent pairing it
+    // with another; the open effect replaces the stream for the new session.
+    if (reference.sessionId !== boundSessionRef.current) return skip("stream-changed");
     // The server refuses an open chunk during a correction or a word turn.
     // Reading its own directive is how the browser knows without reasoning
     // about the lesson.
@@ -566,6 +645,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
       .then((audioBase64) => {
         // Guard again: encoding is asynchronous, and the world may have moved.
         if (streamIdRef.current !== streamId) return skip("stream-changed", traceId);
+        if (latest.current.reference?.sessionId !== reference.sessionId) return skip("stream-changed", traceId);
         if (inFlightRef.current || unresolvedRef.current) return skip("request-outstanding", traceId);
         const request: UnresolvedRequest = {
           attempts: 0,
