@@ -237,8 +237,8 @@ function stay(
  *     nothing of the expected one.
  *  3b. Nothing of the expected ayah matched and no neighbour explains it — hold.
  *  4. Far more unexpected words than expected ones — treat as noise, hold.
- *  5. Enough of the expected ayah was recited, its end was reached, and no run of
- *     words already recited past are unaccounted for — advance one ayah.
+ *  5. Enough of the expected ayah was recited, its final word was matched, and no
+ *     run of words already recited past are unaccounted for — advance one ayah.
  *  6. Otherwise the learner is part-way through: stay on the ayah and move the
  *     expected word to the first word not yet accounted for. A gap at the
  *     ayah's opening word never becomes a correction — the tracker fails
@@ -304,7 +304,9 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
     coverage >= ADVANCE_COVERAGE &&
     maxGapRun <= MAX_GAP_RUN &&
     !passedTheGap &&
-    lastMatched >= total - 1 &&
+    // The ayah's own last word must have been heard. Stopping one word short, or
+    // ending on a different word, is not a finished ayah.
+    lastMatched === total &&
     matched.length >= Math.min(2, total);
 
   // 3. The same audio fits a neighbouring ayah better than the expected one.

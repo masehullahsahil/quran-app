@@ -1,5 +1,5 @@
 import type { CorrectionTarget, FocusedWordResult } from "@shared/wordCorrection";
-import { normaliseArabicToken, tokenizeArabic } from "./recitation";
+import { isSameArabicWord, normaliseArabicToken, tokenizeArabic } from "./recitation";
 
 export type ValidatedCorrectionTarget = CorrectionTarget & {
   canonicalArabic: string;
@@ -14,7 +14,7 @@ function isFocusedEquivalent(expectedArabic: string, heardArabic: string): boole
   const expected = normaliseArabicToken(expectedArabic);
   const heard = normaliseArabicToken(heardArabic);
   if (!expected || !heard) return false;
-  if (expected === heard) return true;
+  if (isSameArabicWord(expectedArabic, heardArabic)) return true;
 
   const expectedHasFinalKasra = /\u0650[\u0610-\u061A\u064B-\u065F\u06D6-\u06ED\u0640\u0670]*$/.test(
     expectedArabic.normalize("NFKC"),
@@ -53,6 +53,7 @@ export function evaluateFocusedWordTranscript(
   const heardWords = tokenizeArabic(transcript);
   if (heardWords.length === 0) return { recognition: "unknown", reason: "ambiguous_transcript" };
 
+  if (isSameArabicWord(target.canonicalArabic, transcript)) return { recognition: "recognised", reason: "target_recognised" };
   const matches = heardWords.map((word) => isFocusedEquivalent(target.canonicalArabic, word));
   if (matches.every(Boolean)) return { recognition: "recognised", reason: "target_recognised" };
   if (heardWords.length === 1) return { recognition: "not-recognised", reason: "different_word" };

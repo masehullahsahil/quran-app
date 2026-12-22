@@ -393,3 +393,52 @@ describe("the opening word is never accused of being missed", () => {
     expect(result.correctionFocus).toMatchObject({ wordIndex: 3, kind: "missing" });
   });
 });
+
+describe("followRecitation — the final word is required", () => {
+  const IKHLAS_4 = "وَلَمْ يَكُن لَّهُۥ كُفُوًا أَحَدٌۢ";
+  const followIkhlas = (transcript: string) => followRecitation({
+    position: createVerseFollowingPosition(112, 4),
+    totalAyahs: 4,
+    alignment: assessRecitationTranscript(IKHLAS_4, transcript),
+  });
+
+  it.each([
+    ["1:2 missing العالمين", () => follow(at(2), "الحمد لله رب"), 4, "missing"],
+    ["1:2 ending on a different word", () => follow(at(2), "الحمد لله رب الناس"), 4, "review"],
+    ["1:7 missing الضالين", () => follow(at(7), "صراط الذين أنعمت عليهم غير المغضوب عليهم ولا"), 9, "missing"],
+    ["112:4 ending on a different word", () => followIkhlas("ولم يكن له كفوا الصمد"), 5, "review"],
+  ] as const)("holds the ayah: %s", (_name, attempt, wordIndex, kind) => {
+    const result = attempt();
+    expect(result).toMatchObject({
+      shouldAdvance: false,
+      lastCompletedAyah: null,
+      reason: "partial_progress",
+      expectedWordIndex: wordIndex,
+      correctionFocus: { wordIndex, kind },
+    });
+  });
+
+  it("holds when a resumed attempt also stops before the final word", () => {
+    const result = follow(at(7, { expectedWordIndex: 5 }), "غير المغضوب عليهم ولا");
+    expect(result).toMatchObject({ shouldAdvance: false, lastCompletedAyah: null, expectedWordIndex: 9 });
+  });
+
+  it("completes the ayah once the whole of it is recited after a held attempt", () => {
+    const held = follow(at(2), "الحمد لله رب");
+    expect(follow(toVerseFollowingPosition(held), "الحمد لله رب العالمين")).toMatchObject({
+      reason: "ayah_completed", currentAyah: 3,
+    });
+  });
+
+  it("still completes correct recitations", () => {
+    expect(follow(at(2), "الحمد لله رب العالمين").reason).toBe("ayah_completed");
+    expect(follow(at(7), "صراط الذين أنعمت عليهم غير المغضوب عليهم ولا الضالين").reason).toBe("surah_completed");
+    expect(followIkhlas("ولم يكن له كفوا أحد").reason).toBe("surah_completed");
+  });
+
+  it("still catches an omission in the middle of the ayah", () => {
+    expect(follow(at(7), "صراط الذين عليهم غير المغضوب عليهم ولا الضالين")).toMatchObject({
+      reason: "mistake_to_correct", correctionFocus: { wordIndex: 3, kind: "missing" },
+    });
+  });
+});

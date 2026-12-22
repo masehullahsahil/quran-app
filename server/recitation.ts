@@ -1,4 +1,5 @@
 import type { CoachTextRef } from "./coachLocale";
+import { detachedParticleOf, standardSpellingsOf } from "./uthmaniSpelling";
 
 export type WordStatus = "matched" | "review" | "missing" | "extra";
 
@@ -68,10 +69,23 @@ export function tokenizeArabic(text: string): string[] {
     .filter((word) => Boolean(word) && Boolean(normaliseArabicToken(word)));
 }
 
-function equivalent(expected: string, heard: string): boolean {
-  const expectedNormalised = normaliseArabicToken(expected);
-  const heardNormalised = normaliseArabicToken(heard);
-  return Boolean(expectedNormalised) && expectedNormalised === heardNormalised;
+/** Every folded spelling that counts as this word. The word's own comes first. */
+function acceptedSpellings(word: string): Set<string> {
+  const own = normaliseArabicToken(word);
+  return new Set(own ? [own, ...standardSpellingsOf(word)] : []);
+}
+
+/**
+ * Whether two written words are the same word, allowing for the Uthmani and
+ * standard spellings of it, including a detached يا. Text only: harakat are
+ * ignored on both sides, so a mistake in a short vowel alone is outside what
+ * this can see.
+ */
+export function isSameArabicWord(expected: string, heard: string): boolean {
+  const spellings = acceptedSpellings(expected);
+  const [first, second, ...rest] = tokenizeArabic(heard).map(normaliseArabicToken);
+  if (!first || rest.length) return false;
+  return second ? detachedParticleOf(expected) === first && spellings.has(first + second) : spellings.has(first);
 }
 
 type AlignmentCost = {
@@ -79,7 +93,8 @@ type AlignmentCost = {
   matches: number;
 };
 
-type AlignmentStep = "matched" | "review" | "missing" | "extra";
+/** `joined`: a particle the expected word joins on, heard as its own word (يا أيها). */
+type AlignmentStep = "matched" | "joined" | "review" | "missing" | "extra";
 
 function isBetterAlignment(candidate: AlignmentCost, current: AlignmentCost): boolean {
   return candidate.edits < current.edits || (candidate.edits === current.edits && candidate.matches > current.matches);
@@ -92,6 +107,9 @@ function isBetterAlignment(candidate: AlignmentCost, current: AlignmentCost): bo
 export function assessRecitationTranscript(expectedArabic: string, transcript: string): RecitationAssessment {
   const expectedWords = tokenizeArabic(expectedArabic);
   const heardWords = tokenizeArabic(transcript);
+  const accepted = expectedWords.map(acceptedSpellings);
+  const particles = expectedWords.map(detachedParticleOf);
+  const heardSpellings = heardWords.map(normaliseArabicToken);
   const assessment: WordAssessment[] = [];
   const extras: WordAssessment[] = [];
 
@@ -112,12 +130,22 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
       const candidates: Array<{ step: AlignmentStep; cost: AlignmentCost }> = [];
 
       if (expectedIndex < expectedWords.length && heardIndex < heardWords.length) {
-        const exact = equivalent(expectedWords[expectedIndex], heardWords[heardIndex]);
+        const exact = accepted[expectedIndex].has(heardSpellings[heardIndex]);
         const next = costs[expectedIndex + 1][heardIndex + 1];
         candidates.push({
           step: exact ? "matched" : "review",
           cost: { edits: next.edits + (exact ? 0 : 1), matches: next.matches + (exact ? 1 : 0) },
         });
+      }
+
+      if (
+        expectedIndex < expectedWords.length &&
+        heardIndex + 1 < heardWords.length &&
+        particles[expectedIndex] === heardSpellings[heardIndex] &&
+        accepted[expectedIndex].has(heardSpellings[heardIndex] + heardSpellings[heardIndex + 1])
+      ) {
+        const next = costs[expectedIndex + 1][heardIndex + 2];
+        candidates.push({ step: "joined", cost: { edits: next.edits, matches: next.matches + 1 } });
       }
 
       if (expectedIndex < expectedWords.length) {
@@ -152,6 +180,18 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
       if (step === "review") assessment[assessment.length - 1].status = "review";
       expectedIndex += 1;
       heardIndex += 1;
+      continue;
+    }
+
+    if (step === "joined") {
+      assessment.push({
+        expected: expectedWords[expectedIndex],
+        heard: `${heardWords[heardIndex]} ${heardWords[heardIndex + 1]}`,
+        status: "matched",
+        wordIndex: expectedIndex + 1,
+      });
+      expectedIndex += 1;
+      heardIndex += 2;
       continue;
     }
 
