@@ -78,6 +78,7 @@ import type {
   RecitationScoreScope,
 } from "@shared/wordCorrection";
 import { findWordAudio } from "@/lib/wordAudio";
+import { quranWords } from "@/lib/quranWordMatch";
 import { useRecordingAudio } from "@/hooks/useRecordingAudio";
 import { HandsFreeTutor, type HandsFreeOption } from "@/components/HandsFreeTutor";
 import { useContinuousTutorAudio, continuousAudioSupported, type FinalisedTurn, type InterimTurnAudio } from "@/hooks/useContinuousTutorAudio";
@@ -677,7 +678,7 @@ export default function Home() {
     }
     return found;
   }, [juzs, surahNumber, selectedVerse]);
-  const expectedWords = useMemo(() => (activeVerse?.arabic ?? "").split(/\s+/).filter(Boolean), [activeVerse]);
+  const expectedWords = useMemo(() => quranWords(activeVerse?.arabic ?? ""), [activeVerse]);
   const activeLevel = useMemo(() => learningLevels.find((level) => level.id === learningLevel) ?? learningLevels[0], [learningLevel]);
   // The plan's own words come from the learner's pack, keyed by level, so the
   // coaching panel is never a pocket of English inside a translated screen.
