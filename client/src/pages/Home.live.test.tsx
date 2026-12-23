@@ -1527,6 +1527,21 @@ describe("the last word is missing, and the learner comes back for it", () => {
     expect(await until(() => shownAyah() === "03")).toBe(true);
   }, 20_000);
 
+  it.each(["after", "before"] as const)("does not listen until the server has answered Carry on, pressed %s Pause was", async (when) => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    if (when === "after") await click(controlButton("handsfree.pause"));
+    control().turnDelayMs = 2_600;
+    if (when === "before") await act(async () => { controlButton("handsfree.pause")!.click(); });
+    await act(async () => { controlButton("handsfree.resume")!.click(); });
+    // Longer than the fallback that opens an idle microphone waits.
+    expect(await until(listening, 2_200)).toBe(false);
+    expect(await until(listening, 8_000)).toBe(true);
+    control().turnDelayMs = 0;
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
+
   it("listens when Start follows Finish before the server has answered", async () => {
     await stopBeforeTheLastWord();
     await until(listening);

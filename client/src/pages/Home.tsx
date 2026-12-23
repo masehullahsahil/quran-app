@@ -1889,6 +1889,14 @@ export default function Home() {
     && continuous.state !== "session-lost"
     && continuous.state !== "microphone-unavailable";
   const serverPaused = handsFreeTurn?.session.phase === "paused";
+  /**
+   * Carry on was pressed and the server has not answered it yet, or still has
+   * the Pause before it to answer. It refuses a recording for a paused lesson,
+   * so a microphone opened now would hear a recitation that is thrown away.
+   */
+  const [carryOnPressed, setCarryOnPressed] = useState(false);
+  const awaitingCarryOn = serverPaused || (carryOnPressed && tutor.busy);
+  useEffect(() => { if (!awaitingCarryOn) setCarryOnPressed(false); }, [awaitingCarryOn]);
 
   const playback = useTutorPlaybackOrchestrator({
     plan: handsFreePlan,
@@ -1905,7 +1913,7 @@ export default function Home() {
     listen: continuous.listen,
     // Until the server has answered Carry on, its last turn is still "paused".
     // Performing that would tell a learner who is back that they are away.
-    enabled: handsFreeRunnable && !serverPaused,
+    enabled: handsFreeRunnable && !awaitingCarryOn,
     onInstrument: validationWiring.instrumentPlayback,
   });
 
@@ -1920,7 +1928,7 @@ export default function Home() {
    * microphone re-opens in the scope the current turn already named.
    */
   const pageAudioActive = isPlaying || wordRecording.playingSrc !== null || wordRecording.loadingSrc !== null;
-  const pageAudioResume = handsFreePlan && !handsFreePlan.terminal ? handsFreePlan.resume : null;
+  const pageAudioResume = handsFreePlan && !handsFreePlan.terminal && !awaitingCarryOn ? handsFreePlan.resume : null;
   const pageAudioResumeRef = useRef(pageAudioResume);
   pageAudioResumeRef.current = pageAudioResume;
   const pageAudioHeldRef = useRef(false);
@@ -2437,7 +2445,7 @@ export default function Home() {
                   onMutedChange={setCoachMuted}
                   onStart={() => void startHandsFree()}
                   onPause={() => { continuous.pause(); tutor.sendIntent("pause"); }}
-                  onResume={() => { playback.unlockAudio(); continuous.resume(); tutor.sendIntent("resume"); }}
+                  onResume={() => { playback.unlockAudio(); continuous.resume(); setCarryOnPressed(true); tutor.sendIntent("resume"); }}
                   onStop={() => { continuous.stop(); setHandsFreeOn(false); tutor.sendIntent("stop"); }}
                   onOption={runHandsFreeOption}
                 />
