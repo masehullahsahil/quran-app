@@ -88,6 +88,15 @@ describe("scoring by rule", () => {
     expect(score.ghunnah).toMatchObject({ cleanWords: 2, cleanFlagged: 0 });
   });
 
+  it("takes a confirmed note as proof the word was reached, when the word follower is behind", () => {
+    const behind = { throughWord: 3 };
+    expect(scoreRules([row(planted("qalqalah", 4), [note("qalqalah", 4)], behind)]).qalqalah).toMatchObject({ planted: 1, caught: 1 });
+    const clean = scoreRules([row({ kind: "clean" }, [note("qalqalah", 4)], behind)]);
+    expect(clean.qalqalah).toMatchObject({ cleanWords: 2, cleanFlagged: 1 });
+    // "Not sure" is no proof of anything.
+    expect(scoreRules([row(planted("qalqalah", 4), [note("qalqalah", 4, { state: "uncertain" })], behind)]).qalqalah.planted).toBe(0);
+  });
+
   it("counts a madd that needs a stop only where the reciter stopped", () => {
     const sites: RuleSites = { ...none, madd: [4], maddIfStopped: [2] };
     const madd = (...rows: ShadowRow[]) => scoreRules(rows).madd;

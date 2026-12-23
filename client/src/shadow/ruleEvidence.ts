@@ -137,14 +137,16 @@ export function scoreRules(rows: readonly ShadowRow[]): Record<Rule, RuleScore> 
 
   for (const { plan, rules } of rows) {
     if (!plan || !rules) continue;
+    // A confirmed note proves its word was reached, even when the word follower is behind or has lost its place.
+    const reached = Math.max(rules.throughWord, ...rules.notes.filter((note) => note.state === "confirmed").map((note) => note.wordIndex));
     // A word nobody reached says nothing about the rule in it.
-    const recited = (wordIndex: number) => wordIndex >= rules.fromWord && wordIndex <= rules.throughWord;
+    const recited = (wordIndex: number) => wordIndex >= rules.fromWord && wordIndex <= reached;
     const notes = (rule: Rule, wordIndex: number, state: RuleNote["state"]) =>
       rules.notes.filter((note) => note.rule === rule && note.wordIndex === wordIndex && note.state === state);
 
     // Where madd needs a stop, count the word the take ended on and any Tilawa answered for. A pause it said
     // nothing about cannot be seen, so its false flags may look a little worse here than they are.
-    const stoppedAt = (wordIndex: number) => wordIndex === rules.throughWord
+    const stoppedAt = (wordIndex: number) => wordIndex === reached
       || rules.notes.some((note) => note.rule === "madd" && note.wordIndex === wordIndex);
     const checked = (rule: Rule) => (rule === "madd"
       ? [...rules.sites.madd, ...rules.sites.maddIfStopped.filter(stoppedAt)]
