@@ -96,6 +96,17 @@ describe("copying the microphone for the shadow listener", () => {
     controller.dispose();
   });
 
+  it("waits long enough for a block at a headset's 16 kHz", async () => {
+    const { audio, say } = fakeAudio();
+    const heard: number[] = [];
+    const stop = await attachPcm(audio, (samples) => heard.push(samples[0]));
+    const stopped = stop();
+    await new Promise((resolve) => setTimeout(resolve, (4096 / 16_000) * 1_000));
+    say(1);
+    await stopped;
+    expect(heard).toEqual([1]);
+  });
+
   it("does not wait for ever when the microphone closed with the take", async () => {
     const { audio, connected } = fakeAudio();
     const stop = await attachPcm(audio, () => {});

@@ -7,8 +7,10 @@ export function shadowSupported(): boolean {
     && typeof AudioWorkletNode === "function" && typeof AudioContext === "function" && "audioWorklet" in AudioContext.prototype;
 }
 
-/** Longer than any block takes to fill. After it, the microphone has closed and no more will come. */
-const LAST_BLOCK_MS = 150;
+/** The largest block either tap sends. The worklet's is half this. */
+const BLOCK_SAMPLES = 4096;
+/** On top of the time a block takes to fill, for a busy page. */
+const LAST_BLOCK_GRACE_MS = 100;
 
 type OnSamples = (samples: Float32Array) => void;
 /** A node that copies what it hears, and how to make it stop. */
@@ -34,7 +36,7 @@ function workletTap(context: AudioContext, onSamples: OnSamples): Tap {
 
 /** Deprecated, and on the main thread, but built in: it hears from the moment it is connected. */
 function builtInTap(context: AudioContext, onSamples: OnSamples): Tap {
-  const node = context.createScriptProcessor(4096, 1, 1);
+  const node = context.createScriptProcessor(BLOCK_SAMPLES, 1, 1);
   // The browser reuses the block, so it is copied. The output is left silent.
   node.onaudioprocess = ({ inputBuffer }) => onSamples(inputBuffer.getChannelData(0).slice());
   return { node, stop: () => { node.onaudioprocess = null; } };
@@ -77,7 +79,9 @@ export const attachPcm: AttachPcm = async ({ context, source }, onSamples) => {
       release();
       resolve();
     };
-    const timer = setTimeout(finish, LAST_BLOCK_MS);
+    // If none comes in the time a block takes, the microphone closed with the take.
+    // That time is long on a Bluetooth headset, which can run at 16 kHz.
+    const timer = setTimeout(finish, (BLOCK_SAMPLES / context.sampleRate) * 1_000 + LAST_BLOCK_GRACE_MS);
     blockArrived = finish;
   });
 };
