@@ -64,9 +64,11 @@ describe("copying the microphone for the shadow listener", () => {
     say(2);
     await settle("loads");
     say(3);
-    (await attached)();
-    say(4);
-    expect(heard).toEqual([1, 2, 3]);
+    const stopped = (await attached)();
+    say(4); // the block being filled when the take ended
+    await stopped;
+    say(5);
+    expect(heard).toEqual([1, 2, 3, 4]);
   });
 
   it("passes that opening on to Tilawa, from the first sound of the turn", async () => {
@@ -86,24 +88,37 @@ describe("copying the microphone for the shadow listener", () => {
     await settle("loads");
     say(3);
     tap.emit({ type: "turn-closed", turnId: "t1", submitted: true });
-    expect(sent.flatMap((message) => (message.type === "audio" ? [message.samples[0]] : []))).toEqual([1, 2, 3]);
+    say(4);
+    await new Promise((resolve) => setTimeout(resolve));
+    say(5);
+    expect(sent.map((message) => (message.type === "audio" ? message.samples[0] : message.type)))
+      .toEqual(["load", "start", 1, 2, 3, 4, "end"]);
     controller.dispose();
+  });
+
+  it("does not wait for ever when the microphone closed with the take", async () => {
+    const { audio, connected } = fakeAudio();
+    const stop = await attachPcm(audio, () => {});
+    await stop();
+    expect(connected.size).toBe(0);
   });
 
   it("uses the worklet from the next turn on, fetched once", async () => {
     const { audio, addModule, connected, say, settle } = fakeAudio();
     const first = await attachPcm(audio, () => {});
     await settle("loads");
-    first();
+    await first();
     expect(connected.size).toBe(0);
 
     const heard: number[] = [];
     const second = await attachPcm(audio, (samples) => heard.push(samples[0]));
     expect(Array.from(connected)[0]).toBeInstanceOf(FakeWorkletNode);
     say(5);
-    second();
+    const stopped = second();
     say(6);
-    expect(heard).toEqual([5]);
+    await stopped;
+    say(7);
+    expect(heard).toEqual([5, 6]);
     expect(addModule).toHaveBeenCalledTimes(1);
   });
 
@@ -111,7 +126,7 @@ describe("copying the microphone for the shadow listener", () => {
     const { audio, addModule, say, settle } = fakeAudio();
     const first = await attachPcm(audio, () => {});
     await settle("fails");
-    first();
+    await first();
     const heard: number[] = [];
     await attachPcm(audio, (samples) => heard.push(samples[0]));
     say(7);

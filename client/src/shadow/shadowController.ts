@@ -30,8 +30,12 @@ export type ShadowWorker = {
   terminate: () => void;
 };
 
-/** Copies samples off the open microphone until the returned function is called. */
-export type AttachPcm = (audio: ShadowAudioSource, onSamples: (samples: Float32Array) => void) => Promise<() => void>;
+/**
+ * Copies samples off the open microphone until the returned function is called.
+ * That may take a moment: the last block still has to arrive.
+ */
+export type AttachPcm = (audio: ShadowAudioSource, onSamples: (samples: Float32Array) => void) => Promise<StopPcm>;
+type StopPcm = () => Promise<void> | void;
 
 export type ShadowStatus =
   | { kind: "idle" }
@@ -99,7 +103,7 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
   let disposed = false;
   const turns = new Map<string, OpenTurn>();
   /** The live copy of the microphone. One at a time, as the lesson has one turn. */
-  let pcm: { turnId: string; stop: (() => void) | null } | null = null;
+  let pcm: { turnId: string; stop: StopPcm | null } | null = null;
 
   const update = (patch: Partial<ShadowState>) => {
     if (disposed) return;
@@ -112,10 +116,11 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     post({ type: "audio", turnId: open.turnId, samples, sampleRate: open.sampleRate }, [samples.buffer as ArrayBuffer]);
   };
 
-  function stopPcm(turnId?: string) {
+  function stopPcm(turnId?: string): Promise<void> | void {
     if (!pcm || (turnId && pcm.turnId !== turnId)) return;
-    pcm.stop?.();
+    const { stop } = pcm;
     pcm = null;
+    return stop?.();
   }
 
   function fail(stage: string) {
@@ -174,17 +179,17 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     for (const id of Array.from(turns.keys()).slice(0, -MAX_PENDING)) turns.delete(id);
     post({ type: "start", turnId: open.turnId, surah: lesson.surah, ayah: lesson.ayah });
 
-    const mine = { turnId: open.turnId, stop: null as (() => void) | null };
+    const mine = { turnId: open.turnId, stop: null as StopPcm | null };
     pcm = mine;
     const maxHeld = (MAX_HELD_MS / 1_000) * open.sampleRate;
     input.attachPcm(event.audio, (samples) => {
-      if (pcm !== mine || open.closed) return;
+      if (open.closed) return;
       if (!open.held) { sendAudio(open, samples); return; }
       open.held.push(samples);
       let total = open.held.reduce((sum, block) => sum + block.length, 0);
       while (total > maxHeld) total -= open.held.shift()!.length;
     }).then(
-      (stop) => { if (pcm === mine) mine.stop = stop; else stop(); },
+      (stop) => { if (pcm === mine) mine.stop = stop; else void stop(); },
       () => {
         if (pcm === mine) pcm = null;
         turns.delete(open.turnId);
@@ -222,14 +227,18 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
   }
 
   function closeTurn(turnId: string, submitted: boolean) {
-    stopPcm(turnId);
+    const stopping = stopPcm(turnId);
     const open = turns.get(turnId);
     if (!open) return;
-    open.closed = true;
     // An abandoned turn was not a take, so the mark waits for the real one.
     if (submitted) claimPlan(open);
-    post({ type: "end", turnId });
-    settle(open);
+    const finish = () => {
+      open.closed = true;
+      post({ type: "end", turnId });
+      settle(open);
+    };
+    if (stopping) void stopping.then(finish);
+    else finish();
   }
 
   const unsubscribe = input.tap.subscribe((event) => {

@@ -7,6 +7,9 @@ export function shadowSupported(): boolean {
     && typeof AudioWorkletNode === "function" && typeof AudioContext === "function" && "audioWorklet" in AudioContext.prototype;
 }
 
+/** Longer than any block takes to fill. After it, the microphone has closed and no more will come. */
+const LAST_BLOCK_MS = 150;
+
 type OnSamples = (samples: Float32Array) => void;
 /** A node that copies what it hears, and how to make it stop. */
 type Tap = { node: AudioNode; stop: () => void };
@@ -43,17 +46,24 @@ function builtInTap(context: AudioContext, onSamples: OnSamples): Tap {
  * is fetched once for each, so the first turn cannot use it: waiting for it lost
  * the opening of the take. That turn keeps the built-in tap to its end, as
  * changing over part way could drop or repeat sound.
+ *
+ * Sound arrives in blocks, so stopping waits for the one being filled. It holds
+ * the end of the take, which is where a word's ending is heard.
  */
 export const attachPcm: AttachPcm = async ({ context, source }, onSamples) => {
   prepareWorklet(context);
-  const tap = (worklets.get(context) === "ready" ? workletTap : builtInTap)(context, onSamples);
+  let blockArrived = () => {};
+  const tap = (worklets.get(context) === "ready" ? workletTap : builtInTap)(context, (samples) => {
+    onSamples(samples);
+    blockArrived();
+  });
   // Some browsers only run a node that reaches the output. The gain is zero, so
   // nobody hears it.
   const silence = context.createGain();
   silence.gain.value = 0;
   source.connect(tap.node);
   tap.node.connect(silence).connect(context.destination);
-  return () => {
+  const release = () => {
     tap.stop();
     try {
       source.disconnect(tap.node);
@@ -61,4 +71,13 @@ export const attachPcm: AttachPcm = async ({ context, source }, onSamples) => {
       silence.disconnect();
     } catch { /* the lesson has already closed the microphone */ }
   };
+  return () => new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      release();
+      resolve();
+    };
+    const timer = setTimeout(finish, LAST_BLOCK_MS);
+    blockArrived = finish;
+  });
 };
