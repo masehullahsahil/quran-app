@@ -12,6 +12,7 @@ import { applyTilawaEvent, startShadowTurn, type ShadowTurn } from "./tilawaAdap
 import {
   currentOmission,
   currentVerdict,
+  ruleEvidence,
   NO_VERDICT,
   tilawaVerdict,
   type ShadowRow,
@@ -143,7 +144,7 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
       current: open.current,
       tilawa: open.tilawa,
       abstained: open.turn.abstained !== null,
-      pronunciationNotes: open.turn.pronunciationNotes,
+      rules: ruleEvidence(open.turn),
       computeRatio: open.computeRatio,
       plan: open.plan,
     };
@@ -272,6 +273,10 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     if (data.type === "failed") { fail(data.stage); return; }
     const open = turns.get(data.turnId);
     if (!open) return;
+    if (data.type === "rule-sites") {
+      open.turn = { ...open.turn, ruleSites: data.sites };
+      return;
+    }
     if (data.type === "event") {
       open.turn = applyTilawaEvent(open.turn, data.event, now() - open.startedAt);
       return;

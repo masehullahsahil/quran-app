@@ -5,6 +5,7 @@
  */
 import type { LiveWordOmittedEvent } from "@shared/liveRecitation";
 import type { VerseFollowingResult } from "@shared/verseFollowing";
+import type { Rule, RuleNote, RuleSites } from "./ruleEvidence";
 import type { ShadowMistake, ShadowTurn } from "./tilawaAdapter";
 
 export type ShadowVerdict = {
@@ -24,8 +25,11 @@ export type ShadowAgreement =
   | "position-differs"
   | "not-compared";
 
-/** What staff said the take was, before looking at either answer. */
-export type TakePlan = { kind: "clean" } | { kind: "planted"; wordIndex: number };
+/**
+ * What staff said the take was, before looking at either answer. With a `rule`,
+ * the word was said but one rule in it was broken on purpose.
+ */
+export type TakePlan = { kind: "clean" } | { kind: "planted"; wordIndex: number; rule?: Rule };
 
 export type ShadowRow = {
   turnId: string;
@@ -36,13 +40,18 @@ export type ShadowRow = {
   tilawa: ShadowVerdict;
   /** Tilawa numbers this ayah's words differently, so its answer is not used. */
   abstained: boolean;
-  pronunciationNotes: number;
+  /** Letter and tajweed evidence. Null when it was not asked for, or the ayah is not compared. */
+  rules: { notes: RuleNote[]; sites: RuleSites; fromWord: number; throughWord: number } | null;
   /** Time spent computing over length of audio. Above 1 cannot keep up. */
   computeRatio: number | null;
   plan: TakePlan | null;
 };
 
 export const NO_VERDICT: ShadowVerdict = { kind: "none", wordIndex: null, mistake: null, atMs: null };
+
+export const ruleEvidence = (turn: ShadowTurn): ShadowRow["rules"] => (turn.abstained || !turn.ruleSites ? null : {
+  notes: turn.ruleNotes, sites: turn.ruleSites, fromWord: turn.fromWord, throughWord: turn.heardThroughWordIndex,
+});
 
 export function tilawaVerdict(turn: ShadowTurn, endedAtMs: number): ShadowVerdict {
   if (turn.abstained) return NO_VERDICT;
@@ -117,6 +126,8 @@ export function scoreTakes(rows: readonly ShadowRow[]): TakeScore {
   for (const row of rows) {
     // A take only one side answered would credit or blame the other for nothing.
     if (!row.plan || agreement(row) === "not-compared") continue;
+    // Every word was said, so this says nothing about following words. `scoreRules` counts it.
+    if (row.plan.kind === "planted" && row.plan.rule) continue;
     if (row.plan.kind === "clean") {
       score.clean += 1;
       if (row.tilawa.kind === "mistake") score.tilawaFalse += 1;

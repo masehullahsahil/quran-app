@@ -1158,4 +1158,7 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .tilawa-shadow ol { padding: 0; margin: 8px 0 0; list-style: none; }
 .tilawa-shadow li { padding: 8px 0; border-top: 1px solid #e3e5e0; }
 .tilawa-shadow input[type="number"] { width: 4.5em; }
+.tilawa-shadow table { width: 100%; margin: 8px 0; border-collapse: collapse; }
+.tilawa-shadow caption { text-align: left; }
+.tilawa-shadow th, .tilawa-shadow td { padding: 4px 8px 4px 0; border-top: 1px solid #e3e5e0; text-align: left; font-weight: 400; }
 @media (max-width: 760px) { .tilawa-shadow { margin-bottom: 96px; } }

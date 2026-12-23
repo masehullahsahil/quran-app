@@ -29,31 +29,29 @@ Two are already in the repository, both hidden from learners:
 
 ## What we have measured
 
-Two trials of Tilawa 2.5.1's pronunciation mode, run on recordings, not on phones.
+Two trials, run on recordings, not on phones.
 
-**1. Learner clips marked correct as a whole.** It flagged 37 of 101. The flags
+**1. Learner clips marked correct as a whole.** Tilawa flagged 37 of 101. The flags
 were mostly missing shaddah (14) and heavy/light (14), then ghunnah (7), qalqalah
 (4), short vowels (4) and long vowels (1). The clips were marked by volunteers,
 so some flags may be real mistakes the volunteers let pass. We do not know how
 many. Only a qualified reviewer can tell us.
 
-**2. Clips marked rule by rule.** 159 readers, one clip each, all reciting the
-end of 5:109 ([qdat_bench](https://huggingface.co/datasets/obadx/qdat_bench)).
-Results for the phone-size model:
+**2. Clips marked rule by rule.** 158 readers, one clip each, all reciting the
+end of 5:109, on both engines. Full results and limits:
+[rule evidence](rule-evidence.md).
 
-| Rule, and the one place it was tested | Mistakes caught | Correct readings wrongly flagged |
+| Rule, and the one place it was tested | Tilawa: caught / wrongly flagged | Muaalem: caught / wrongly flagged |
 | --- | --- | --- |
-| Full ghunnah, إِنَّكَ | 10 of 41 | 13 of 118 |
-| Ikhfa, أَنتَ | 17 of 94 | 1 of 65 |
-| Qalqalah when stopping, ٱلْغُيُوبِ | 27 of 58 | 9 of 101 |
+| Full ghunnah, إِنَّكَ | 10 of 40 / 13 of 118 | 27 of 40 / 0 of 118 |
+| Ikhfa, أَنتَ | 17 of 64 / 1 of 64 | 44 of 64 / 0 of 64 |
+| Qalqalah when stopping, ٱلْغُيُوبِ | 27 of 58 / 9 of 100 | 56 of 58 / 9 of 100 |
 
-The larger model gave almost the same numbers. It also flagged the short vowel
-in عِلْمَ on 15 clips where the answer key shows it read correctly.
-
-So today it misses most of these mistakes and sometimes corrects people who were
-right. That rules out showing it to learners. Limits of this trial: one passage,
-one word for each rule, someone else's answer key, and Tilawa's makers also use
-recordings from this source.
+Tilawa misses most of these mistakes and sometimes corrects people who were
+right. Muaalem did much better, but on a benchmark its own makers built, and
+after the clip had finished rather than live. Neither can be shown to learners.
+Limits of this trial: one passage, one word for each rule, and an answer key no
+teacher of ours has checked.
 
 ## Rule by rule
 
@@ -63,16 +61,16 @@ them.
 | What a teacher corrects | Could Tilawa report it? | Makers' figure (caught) | Our evidence | Main gap |
 | --- | --- | --- | --- | --- |
 | Makhraj, letter swaps | Listed pairs only, such as ص/س and ق/ك | 58.8% | None | Says which letter was heard, not how to fix the tongue or throat |
-| Vowels (harakat) | Yes | 96.2% | 15 doubtful flags on one word | Needs a teacher's answer key |
+| Vowels (harakat) | Yes, one slip per word | 96.2% | 24 doubtful flags in 1,253 words | No recordings with real vowel mistakes |
 | Shaddah | Missing shaddah only | None found | 14 flags on "correct" clips | Unknown how many were false |
 | Madd | Only required long madds held too short | 75 to 95% on artificially shortened audio | None | Natural madd, optional madds and over-long madds are not judged |
-| Ghunnah, ikhfa | Yes | None found | Table above: weak | Idgham and iqlab not measured |
+| Ghunnah, ikhfa | Yes, except idgham into و and ي | None found | Table above: weak | Idgham and iqlab not measured |
 | Qalqalah | Yes | 61.4% | Table above: weak | Only one letter tested |
-| Heavy and light | Yes | 92.8% | 14 flags on "correct" clips | Our label list has no heavy/light label of its own |
+| Heavy and light | ر and ل only | 92.8% | 14 flags on "correct" clips | The seven heavy letters are not checked; our label list has no heavy/light label |
 | Waqf endings | Partly: it notices a stop | None found | Only the qalqalah word above | Whether a stop is allowed is a teacher's ruling, not a sound |
 
-Quran Muaalem reports more letter qualities and has not been measured by us rule
-by rule. Stage 1 compares the two.
+Quran Muaalem reports more letter qualities. Beyond the table above, we have not
+measured it.
 
 ## Stages
 
@@ -89,10 +87,12 @@ as many planted mistakes as today's tutor, and the lesson stays smooth. **It
 proves** only that the app knows which word is being recited. Every later stage
 needs that, because a rule can only be judged on the right letter.
 
-### Stage 1: evidence for each letter and rule (staff only)
+### Stage 1: evidence for each letter and rule (staff only, started)
 
-- Record results by rule, word and letter, for both engines. Today the staff
-  panel gives one total.
+Progress and method: [rule evidence](rule-evidence.md).
+
+- Record results by rule, word and letter, for both engines. Done for Tilawa in
+  the staff panel, and for both on recordings.
 - Add planted-mistake takes for each rule: a short ghunnah, a light ص, a madd cut
   to two counts, a clear noon where ikhfa is due.
 - Have a qualified teacher listen to the 37 flagged clips and say which flags are

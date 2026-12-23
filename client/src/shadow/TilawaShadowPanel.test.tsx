@@ -169,6 +169,64 @@ describe("the staff-only shadow", () => {
   });
 });
 
+describe("letters and tajweed rules, for staff", () => {
+  const sites = { makhraj: [1, 2, 3, 4], vowels: [1, 2, 3, 4], shaddah: [2, 3], madd: [4], ghunnah: [], qalqalah: [3], "heavy-light": [1, 2, 3, 4] };
+  const heardAll: TilawaResponse = {
+    type: "event", turnId: "t1", event: { type: "position", state: "locked", word: { surah: 1, ayah: 2, word: 4 }, timeMs: 1 },
+  };
+  const shaddahFlag: TilawaResponse = {
+    type: "event", turnId: "t1",
+    event: { type: "checker", id: "s", state: "confirmed", errorClass: "missing_shadda", location: { surah: 1, ayah: 2, word: 3 }, timeMs: 1 },
+  };
+  const change = (element: HTMLSelectElement | HTMLInputElement, value: string) => act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!;
+    setter.call(element, value);
+    element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+  async function take(withRules: boolean) {
+    await render(false);
+    if (withRules) await act(async () => { container.querySelector<HTMLInputElement>("input[type=checkbox]")!.click(); });
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    if (withRules) workers[0].say({ type: "rule-sites", turnId: "t1", sites });
+    await emit({ type: "turn-armed", turnId: "t1", replayMs: 0 });
+  }
+  async function finish() {
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
+  }
+
+  it("scores a mistake planted in one rule by itself, and not as a word mistake", async () => {
+    await take(true);
+    expect(workers[0].got[0]).toEqual({ type: "load", pronunciation: true });
+    await change(container.querySelector("select")!, "planted");
+    await change(container.querySelector<HTMLInputElement>("input[type=number]")!, "3");
+    await change(container.querySelectorAll("select")[1], "shaddah");
+    workers[0].say(heardAll);
+    workers[0].say(shaddahFlag);
+    await finish();
+    expect(text()).toMatch(/shaddah word 3 \d+\.\d s, 1 words later/);
+    const line = Array.from(container.querySelectorAll("tr")).find((tr) => tr.textContent?.startsWith("shaddah"))!;
+    expect(line.textContent).toBe("shaddah1 of 10 of 01");
+    expect(container.querySelector("caption")!.textContent).toContain("never for learners");
+    // Neither side made a word mistake, so the 16-take score does not move.
+    expect(text()).toContain("Marked takes: 0 of 16");
+    expect(text()).toContain("Tilawa: completed");
+  });
+
+  it("shows no rules at all unless they were asked for", async () => {
+    await take(false);
+    await change(container.querySelector("select")!, "planted");
+    expect(container.querySelectorAll("select")).toHaveLength(1);
+    workers[0].say(shaddahFlag);
+    await finish();
+    expect(container.querySelector("table")).toBeNull();
+    expect(text()).not.toContain("rules:");
+  });
+});
+
 describe("which take a mark belongs to", () => {
   const mark = (value: string) => act(async () => {
     const select = container.querySelector("select")!;

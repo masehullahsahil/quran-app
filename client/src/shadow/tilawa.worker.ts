@@ -6,6 +6,7 @@
  * states: the sounds Tilawa thinks it heard are dropped here.
  */
 import { createTilawa, type Tilawa } from "@tilawa/core/web";
+import { ruleSites, type ReferenceAyah, type RuleSites } from "./ruleEvidence";
 import type { TilawaEvent } from "./tilawaAdapter";
 import { ORT_ASSET_PATH, TILAWA_ASSET_PATH } from "./tilawaAssets";
 
@@ -19,6 +20,8 @@ export type TilawaResponse =
   | { type: "progress"; fraction: number }
   | { type: "ready"; loadMs: number; model: string; fromCache: boolean; wordCounts: Record<string, number> }
   | { type: "failed"; stage: string }
+  /** Sent once at the start of a turn, and only when rules are being checked. */
+  | { type: "rule-sites"; turnId: string; sites: RuleSites }
   | { type: "event"; turnId: string; event: TilawaEvent }
   | { type: "ended"; turnId: string; audioMs: number; computeMs: number }
   | { type: "turn-failed"; turnId: string };
@@ -33,6 +36,7 @@ const send = (message: TilawaResponse) => scope.postMessage(message);
 type Session = ReturnType<Tilawa["startMemorization"]>;
 let tilawa: Tilawa | null = null;
 let pronunciation = false;
+let ayahs = new Map<string, ReferenceAyah>();
 const turns = new Map<string, { session: Session; audioMs: number; computeMs: number }>();
 
 async function load(): Promise<void> {
@@ -42,6 +46,7 @@ async function load(): Promise<void> {
   try {
     // Read once and used twice: for Tilawa itself, and to check its word counts.
     const reference = await loadReference(`${origin}${TILAWA_ASSET_PATH}reference/ref-v3.json`);
+    if (pronunciation) ayahs = ayahsOf(reference);
     tilawa = await createTilawa({
       // Never phone home, and never load anything from tilawa.dev.
       telemetry: false,
@@ -72,6 +77,12 @@ async function loadReference(url: string): Promise<Reference> {
   return await response.json() as Reference;
 }
 
+/** What each ayah should sound like, to know where a rule can be checked. */
+function ayahsOf(reference: Reference): Map<string, ReferenceAyah> {
+  const { ayahs: all } = reference as unknown as { ayahs: (ReferenceAyah & { s: number; a: number })[] };
+  return new Map(all.map((one) => [`${one.s}:${one.a}`, one]));
+}
+
 /** How many words Tilawa has in each ayah, to check ours against. */
 function countWords(reference: Reference): Record<string, number> {
   const { ayahs } = reference as unknown as { ayahs: { s: number; a: number; w: string[] }[] };
@@ -82,6 +93,8 @@ function start(turnId: string, surah: number, ayah: number): void {
   if (!tilawa) return;
   const session = tilawa.startMemorization({ surah, fromAyah: ayah, toAyah: ayah }, pronunciation ? { pronunciation: true } : undefined);
   turns.set(turnId, { session, audioMs: 0, computeMs: 0 });
+  const expected = ayahs.get(`${surah}:${ayah}`);
+  if (expected) send({ type: "rule-sites", turnId, sites: ruleSites(expected) });
   session.subscribe((event) => {
     if (event.type === "position") {
       const best = event.observed[0]?.word;

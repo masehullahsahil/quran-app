@@ -49,9 +49,19 @@ describe("what Tilawa heard, in the tutor's terms", () => {
     expect(after(turn({ fromWord: 3 }), checker("confirmed", "omitted_word", 2)).findings).toEqual([]);
   });
 
-  it("counts pronunciation remarks for staff without making them findings", () => {
-    const result = after(turn(), checker("confirmed", "madd"), checker("suspected", "wrong_sound"));
-    expect(result).toMatchObject({ pronunciationNotes: 1, findings: [], recognitionState: "tentative" });
+  it("keeps letter and tajweed remarks apart from findings, and drops ones it cannot place", () => {
+    const result = after(turn(), position(4), checker("confirmed", "qalqalah", 3, "a"), checker("uncertain", "consonant_qaf_kaf", 2, "b"),
+      checker("suspected", "ghunna", 1, "c"), checker("confirmed", "a_new_check", 1, "d"));
+    expect(result).toMatchObject({ findings: [], recognitionState: "stable-progress" });
+    expect(result.ruleNotes).toEqual([
+      { id: "a", rule: "qalqalah", detail: null, wordIndex: 3, state: "confirmed", atMs: 900, wordsLater: 1 },
+      { id: "b", rule: "makhraj", detail: "ق/ك", wordIndex: 2, state: "uncertain", atMs: 900, wordsLater: 2 },
+    ]);
+  });
+
+  it("withdraws a remark that is taken back, and ignores words before the tutor's place", () => {
+    expect(after(turn(), checker("confirmed", "ghunna"), checker("resolved", "ghunna")).ruleNotes).toEqual([]);
+    expect(after(turn({ fromWord: 3 }), checker("confirmed", "ghunna", 2)).ruleNotes).toEqual([]);
   });
 
   it.each([5, null])("says nothing about an ayah whose words it numbers differently (%s)", (tilawaWords) => {

@@ -15,7 +15,7 @@ const completed: ShadowVerdict = { kind: "completed", wordIndex: null, mistake: 
 const missing = (wordIndex: number): ShadowVerdict => ({ kind: "mistake", wordIndex, mistake: "missing", atMs: 1 });
 const row = (patch: Partial<ShadowRow>): ShadowRow => ({
   turnId: "t", surah: 1, ayah: 2, totalWords: 4, current: completed, tilawa: completed,
-  abstained: false, pronunciationNotes: 0, computeRatio: 0.2, plan: null, ...patch,
+  abstained: false, rules: null, computeRatio: 0.2, plan: null, ...patch,
 });
 
 describe("one turn, both answers", () => {
