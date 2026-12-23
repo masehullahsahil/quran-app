@@ -283,14 +283,14 @@ async function trustedRecitation(input: {
   session: { sessionId: string; revision: number };
   attempt: { attemptScope: "ayah" | "word" };
 }) {
-  const lookup = getTrustedTutorSession(input.session);
+  const lookup = await getTrustedTutorSession(input.session);
   if (lookup.status !== "current") return { recitation: null, tutor: lookup.handoff };
   if (input.attempt.attemptScope === "word" && !lookup.session.activeCorrection) {
-    return { recitation: null, tutor: rejectTrustedTutorRecitation(input.session) };
+    return { recitation: null, tutor: await rejectTrustedTutorRecitation(input.session) };
   }
   attempts.push(input.attempt.attemptScope);
   const recitation = nextEvaluatorAnswer(input.attempt.attemptScope) as Parameters<typeof applyTrustedTutorRecitation>[1]["result"];
-  const tutor = applyTrustedTutorRecitation(input.session, {
+  const tutor = await applyTrustedTutorRecitation(input.session, {
     // The tutor's own position, read from the trusted session — never the
     // browser's idea of which ayah this recording belongs to.
     surah: lookup.session.surah,

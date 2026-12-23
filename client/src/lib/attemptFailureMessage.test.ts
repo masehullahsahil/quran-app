@@ -172,6 +172,7 @@ describe("selectPlaceReasonKey", () => {
 describe("classifyReviewRequestError", () => {
   it("names a throttled request", () => {
     expect(classifyReviewRequestError({ data: { code: "TOO_MANY_REQUESTS" } })).toBe("rate-limited");
+    expect(classifyReviewRequestError({ data: { code: "SERVICE_UNAVAILABLE" } })).toBe("temporarily-unavailable");
   });
 
   it("names a request that died in transit as a connection failure", () => {

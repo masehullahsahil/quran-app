@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import type { TrpcContext } from "./_core/context";
-import { publicProcedure, router } from "./_core/trpc";
+import { RateLimitedCause, publicProcedure, router } from "./_core/trpc";
 import { transcribeAudio, summarizeTranscriptionFailure, summarizeWhisperResponse } from "./_core/voiceTranscription";
 import { ENV } from "./_core/env";
 import { MAX_AUDIO_BASE64_LENGTH, MAX_AUDIO_BYTES, formatMegabytes } from "@shared/recording";
@@ -16,10 +16,10 @@ import { evaluateQuranAwareAudio } from "./quranEvaluator";
 import { EMPTY_QURAN_AWARE_REVIEW } from "@shared/quranEvaluation";
 import { RECITATION_ATTEMPT_SCOPES, type CorrectionSessionSnapshot, type FocusedWordResult, type TargetRecognition } from "@shared/wordCorrection";
 import { evaluateFocusedWordTranscript, validateCorrectionTarget, type ValidatedCorrectionTarget } from "./focusedWordEvaluation";
-import { checkLiveRecitationRateLimit, checkRecitationEvaluateRateLimit, logRecitationRateLimit } from "./recitationRateLimit";
+import { checkLiveRecitationRateLimit, checkRecitationEvaluateRateLimit, liveChunkIntervalMs, logRecitationRateLimit } from "./recitationRateLimit";
 import { isStorageConfigured, storagePut } from "./storage";
 import { ingestRecitationChunk } from "./recitationSession";
-import { applyTrustedTutorLiveOmission, applyTrustedTutorRecitation, authoritativeRecitationWordIndex, getTrustedTutorSession, rejectTrustedTutorRecitation, tutorSessionReferenceSchema, type TutorHandoffResult } from "./tutorRouter";
+import { applyTrustedTutorRecitation, authoritativeRecitationWordIndex, decideTutorLiveOmission, decideTutorRecitation, getTrustedTutorSession, rejectTrustedTutorRecitation, supersededTutorHandoff, tutorSessionReferenceSchema, type TutorHandoffResult } from "./tutorRouter";
 import type { LiveTutorSession, TutorRecitationOutcome } from "@shared/liveTutor";
 import { recitationOutcome } from "@shared/liveTutor";
 import { abortContinuousTutorInput, commitContinuousTutorInput, liveTiming, reserveContinuousTutorInput, startContinuousTutorStream } from "./continuousTutor";
@@ -67,9 +67,11 @@ async function enforceRecitationRateLimit(
       store: "redis",
       message: error instanceof Error ? error.message : "unknown error",
     });
+    // Still refused, so spend stays capped, but it is the service that is
+    // unavailable: the learner did not make too many attempts.
     throw new TRPCError({
-      code: "TOO_MANY_REQUESTS",
-      message: "Recitation review is temporarily busy. Please try again in a minute.",
+      code: "SERVICE_UNAVAILABLE",
+      message: "Recitation review is temporarily unavailable. Please try again in a minute.",
       cause: error,
     });
   }
@@ -78,6 +80,7 @@ async function enforceRecitationRateLimit(
     throw new TRPCError({
       code: "TOO_MANY_REQUESTS",
       message: `Too many recitation reviews. Please wait ${rateLimit.retryAfterSeconds} seconds and try again.`,
+      cause: new RateLimitedCause(rateLimit.retryAfterSeconds),
     });
   }
 }
@@ -862,14 +865,57 @@ export const recitationRouter = (() => {
     };
   };
 
+  type RecitationReview = Awaited<ReturnType<typeof evaluateRecitationAttempt>>;
+
   type LiveRouteReplay = {
     recognitionStatus: "transcribed" | "unavailable";
     event: LiveWordOmittedEvent | null;
     nextChannel: LiveListeningDirective;
     timing: LiveAudioTiming;
-    recitation: Awaited<ReturnType<typeof evaluateRecitationAttempt>> | null;
+    recitation: RecitationReview | null;
     tutor: TutorHandoffResult | null;
     outcome: TutorRecitationOutcome | null;
+  };
+
+  /**
+   * The review as it may be stored for answering a repeated request: the
+   * verdicts, and nothing the learner said. A repeat therefore moves the lesson
+   * identically but shows no heard words. Built from named fields, so a field
+   * added to the review later is not stored until someone decides it may be.
+   */
+  const withoutLearnerSpeech = (review: RecitationReview): RecitationReview => {
+    const unheard = <T extends { heard: string | null }>(words: T[]): T[] =>
+      words.map((word) => ({ ...word, heard: null }));
+    return {
+      attemptScope: review.attemptScope,
+      recitationScoreScope: review.recitationScoreScope,
+      focusedWordResult: review.focusedWordResult && {
+        recognition: review.focusedWordResult.recognition,
+        reason: review.focusedWordResult.reason,
+      },
+      correctionSession: review.correctionSession,
+      verseFollowing: review.verseFollowing,
+      expectedWords: unheard(review.expectedWords),
+      extraWords: unheard(review.extraWords),
+      matchedCount: review.matchedCount,
+      totalWords: review.totalWords,
+      score: review.score,
+      corrections: unheard(review.corrections),
+      fallbackNextStep: review.fallbackNextStep,
+      transcript: "",
+      // Fixed sentences chosen by the verdict; no heard word can be in them.
+      encouragement: review.encouragement,
+      nextStep: review.nextStep,
+      spokenGuidance: review.spokenGuidance,
+      spokenGuidanceKey: review.spokenGuidanceKey,
+      wordReviewAvailable: review.wordReviewAvailable,
+      reviewStatus: review.reviewStatus,
+      reviewMessage: null,
+      reviewMessageCode: review.reviewMessageCode,
+      quranAwareReview: EMPTY_QURAN_AWARE_REVIEW,
+      learningPlan: review.learningPlan,
+      note: review.note,
+    } as RecitationReview;
   };
 
   const liveAcknowledgement = (
@@ -899,7 +945,7 @@ export const recitationRouter = (() => {
       withValidationCorrelation(ctx, await evaluateRecitationAttempt({ ctx, input }))),
     evaluateWithTutor: observedFinalRecitationProcedure.input(tutorRecitationInput).mutation(async ({ ctx, input }) => {
       const respond = <T extends Record<string, unknown>>(payload: T) => withValidationCorrelation(ctx, payload);
-      const lookup = getTrustedTutorSession(input.session);
+      const lookup = await getTrustedTutorSession(input.session);
       if (lookup.status !== "current") {
         return respond({ recitation: null, tutor: lookup.handoff, outcome: tutorOutcome(lookup.handoff) });
       }
@@ -915,12 +961,12 @@ export const recitationRouter = (() => {
         });
       }
       if (!trustedInput) {
-        const rejected = rejectTrustedTutorRecitation(input.session);
+        const rejected = await rejectTrustedTutorRecitation(input.session);
         return respond({ recitation: null, tutor: rejected, outcome: tutorOutcome(rejected) });
       }
 
       const recitation = await evaluateRecitationAttempt({ ctx, input: trustedInput });
-      const tutor = applyTrustedTutorRecitation(input.session, {
+      const tutor = await applyTrustedTutorRecitation(input.session, {
         surah: lookup.session.surah,
         ayah: lookup.session.ayah,
         result: recitation,
@@ -938,22 +984,28 @@ export const recitationRouter = (() => {
     // playback-directive evidence into the active validation run's ledger.
     // Observation-only and guarded — with no active run this is a plain
     // pass-through and router behavior is unchanged.
-    startLive: observedLiveProcedure.input(liveTutorStartInput).mutation(({ input }) => {
-      const lookup = getTrustedTutorSession(input.session);
-      if (lookup.status !== "current") return { stream: null, tutor: lookup.handoff, nextChannel: "do-not-listen" as const };
+    startLive: observedLiveProcedure.input(liveTutorStartInput).mutation(async ({ ctx, input }) => {
+      // How often this learner's browser may send rolling audio. Decided here,
+      // next to the limits it has to stay under, never by the browser.
+      const chunkIntervalMs = liveChunkIntervalMs(ctx);
+      const lookup = await getTrustedTutorSession(input.session);
+      if (lookup.status !== "current") {
+        return { stream: null, tutor: lookup.handoff, nextChannel: "do-not-listen" as const, chunkIntervalMs };
+      }
       const session = lookup.session;
       if (session.phase === "paused" || session.phase === "completed" || session.phase === "stopped") {
         return {
           stream: null,
-          tutor: rejectTrustedTutorRecitation(input.session),
+          tutor: await rejectTrustedTutorRecitation(input.session),
           nextChannel: "do-not-listen" as const,
+          chunkIntervalMs,
         };
       }
-      const stream = startContinuousTutorStream(session);
+      const stream = await startContinuousTutorStream(session);
       const nextChannel: LiveListeningDirective = session.activeCorrection
         ? session.activeCorrection.stage === "recite-ayah" ? "listen-for-full-ayah" : "listen-for-target-word"
         : "keep-listening";
-      return { stream, tutor: null, nextChannel };
+      return { stream, tutor: null, nextChannel, chunkIntervalMs };
     }),
     ingestLiveAudio: observedLiveProcedure.input(liveTutorAudioInput).mutation(async ({ ctx, input }) => {
       // Staff validation runs only; undefined for every ordinary request, so
@@ -961,7 +1013,7 @@ export const recitationRouter = (() => {
       const liveStages = (ctx as ValidationAwareContext).validationAttempt?.liveStages;
       const { audioBuffer } = decodeRecitationAudio(input.audioBase64);
       const audioHash = createHash("sha256").update(audioBuffer).digest("hex");
-      const reservation = reserveContinuousTutorInput<LiveRouteReplay>({
+      const reservation = await reserveContinuousTutorInput<LiveRouteReplay>({
         streamId: input.streamId,
         tutorSessionId: input.session.sessionId,
         turnId: input.turnId,
@@ -990,41 +1042,60 @@ export const recitationRouter = (() => {
         };
       }
 
-      const lookup = getTrustedTutorSession(input.session);
-      if (lookup.status !== "current") {
-        abortContinuousTutorInput(input.streamId, input.sequence);
+      const { claim } = reservation;
+      // The lesson moved while this audio was being worked on. Whatever was
+      // decided from it is dropped, unsaved, and the browser is told where the
+      // lesson is now.
+      const supersededLiveInput = async (recognitionStatus: "transcribed" | "unavailable", timing: LiveAudioTiming) => {
+        const tutor = await supersededTutorHandoff(input.session);
+        await abortContinuousTutorInput(claim);
         return {
           acknowledgement: liveAcknowledgement("stale", input, reservation.snapshot.lastSequence),
           stream: reservation.snapshot,
-          recognitionStatus: "not-run" as const,
+          recognitionStatus,
           event: null,
           nextChannel: "do-not-listen" as const,
-          timing: liveTiming(timingBase),
+          timing,
           recitation: null,
-          tutor: lookup.handoff,
-          outcome: tutorOutcome(lookup.handoff),
+          tutor,
+          outcome: tutorOutcome(tutor),
         };
-      }
-
-      const session = lookup.session;
-      const inactive = session.phase === "paused" || session.phase === "completed" || session.phase === "stopped";
-      const blockedIncrement = !input.turnComplete && (input.attemptScope === "word" || Boolean(session.activeCorrection));
-      if (inactive || blockedIncrement) {
-        abortContinuousTutorInput(input.streamId, input.sequence);
-        return {
-          acknowledgement: liveAcknowledgement("rejected", input, reservation.snapshot.lastSequence),
-          stream: reservation.snapshot,
-          recognitionStatus: "not-run" as const,
-          event: null,
-          nextChannel: inactive ? "do-not-listen" as const : "wait" as const,
-          timing: liveTiming(timingBase),
-          recitation: null,
-          tutor: null,
-          outcome: null,
-        };
-      }
-
+      };
       try {
+        const lookup = await getTrustedTutorSession(input.session);
+        if (lookup.status !== "current") {
+          await abortContinuousTutorInput(claim);
+          return {
+            acknowledgement: liveAcknowledgement("stale", input, reservation.snapshot.lastSequence),
+            stream: reservation.snapshot,
+            recognitionStatus: "not-run" as const,
+            event: null,
+            nextChannel: "do-not-listen" as const,
+            timing: liveTiming(timingBase),
+            recitation: null,
+            tutor: lookup.handoff,
+            outcome: tutorOutcome(lookup.handoff),
+          };
+        }
+
+        const session = lookup.session;
+        const inactive = session.phase === "paused" || session.phase === "completed" || session.phase === "stopped";
+        const blockedIncrement = !input.turnComplete && (input.attemptScope === "word" || Boolean(session.activeCorrection));
+        if (inactive || blockedIncrement) {
+          await abortContinuousTutorInput(claim);
+          return {
+            acknowledgement: liveAcknowledgement("rejected", input, reservation.snapshot.lastSequence),
+            stream: reservation.snapshot,
+            recognitionStatus: "not-run" as const,
+            event: null,
+            nextChannel: inactive ? "do-not-listen" as const : "wait" as const,
+            timing: liveTiming(timingBase),
+            recitation: null,
+            tutor: null,
+            outcome: null,
+          };
+        }
+
         if (input.turnComplete) {
           const trustedInput = await trustedTutorRecitationInput(session, {
             audioBase64: input.audioBase64,
@@ -1034,8 +1105,8 @@ export const recitationRouter = (() => {
             attemptScope: input.attemptScope,
           });
           if (!trustedInput) {
-            abortContinuousTutorInput(input.streamId, input.sequence);
-            const rejectedInput = rejectTrustedTutorRecitation(input.session);
+            await abortContinuousTutorInput(claim);
+            const rejectedInput = await rejectTrustedTutorRecitation(input.session);
             return {
               acknowledgement: liveAcknowledgement("rejected", input, reservation.snapshot.lastSequence),
               stream: reservation.snapshot,
@@ -1051,14 +1122,14 @@ export const recitationRouter = (() => {
 
           const recitation = await evaluateRecitationAttempt({ ctx, input: trustedInput });
           beginLiveStage(liveStages, "decision");
-          const tutor = applyTrustedTutorRecitation(input.session, {
+          const tutor = decideTutorRecitation(session, {
             surah: session.surah,
             ayah: session.ayah,
             result: recitation,
           });
           endLiveStage(liveStages, "decision", tutor.status === "updated" && tutor.session ? "succeeded" : tutor.status === "stale" ? "stale" : "rejected");
           if (tutor.status !== "updated" || !tutor.session) {
-            abortContinuousTutorInput(input.streamId, input.sequence);
+            await abortContinuousTutorInput(claim);
             return {
               acknowledgement: liveAcknowledgement(tutor.status === "stale" ? "stale" : "rejected", input, reservation.snapshot.lastSequence),
               stream: reservation.snapshot,
@@ -1085,18 +1156,20 @@ export const recitationRouter = (() => {
             outcome: tutorOutcome(tutor, recitation.verseFollowing.reason),
           };
           beginLiveStage(liveStages, "commit");
-          const committed = commitContinuousTutorInput({
-            streamId: input.streamId,
+          const committed = await commitContinuousTutorInput({
+            claim,
             turnId: input.turnId,
             chunkId: input.chunkId,
             sequence: input.sequence,
+            previousSession: session,
             tutorSession: tutor.session,
             directive: tutor.action.nextChannel,
             tracker,
-            replay,
+            replay: { ...replay, recitation: withoutLearnerSpeech(recitation) },
           });
-          endLiveStage(liveStages, "commit", committed ? "succeeded" : "failed");
-          if (!committed) throw new TRPCError({ code: "CONFLICT", message: "The live turn could not be committed." });
+          endLiveStage(liveStages, "commit", committed.status === "committed" ? "succeeded" : committed.status === "session-moved" ? "stale" : "failed");
+          if (committed.status === "session-moved") return await supersededLiveInput("transcribed", replay.timing);
+          if (committed.status !== "committed") throw new TRPCError({ code: "CONFLICT", message: "The live turn could not be committed." });
           return {
             acknowledgement: committed.acknowledgement,
             stream: committed.snapshot,
@@ -1107,7 +1180,7 @@ export const recitationRouter = (() => {
         await enforceRecitationRateLimit(ctx, checkLiveRecitationRateLimit);
         const context = await getQuranAyahContext(session.surah, session.ayah);
         if (context.totalAyahs !== session.totalAyahs) {
-          abortContinuousTutorInput(input.streamId, input.sequence);
+          await abortContinuousTutorInput(claim);
           return {
             acknowledgement: liveAcknowledgement("rejected", input, reservation.snapshot.lastSequence),
             stream: reservation.snapshot,
@@ -1116,7 +1189,7 @@ export const recitationRouter = (() => {
             nextChannel: "do-not-listen" as const,
             timing: liveTiming(timingBase),
             recitation: null,
-            tutor: rejectTrustedTutorRecitation(input.session),
+            tutor: await rejectTrustedTutorRecitation(input.session),
           };
         }
 
@@ -1147,9 +1220,9 @@ export const recitationRouter = (() => {
           });
         }
         const recognitionResultAtMs = Date.now();
-        const currentLookup = getTrustedTutorSession(input.session);
+        const currentLookup = await getTrustedTutorSession(input.session);
         if (currentLookup.status !== "current") {
-          abortContinuousTutorInput(input.streamId, input.sequence);
+          await abortContinuousTutorInput(claim);
           return {
             acknowledgement: liveAcknowledgement("stale", input, reservation.snapshot.lastSequence),
             stream: reservation.snapshot,
@@ -1172,10 +1245,10 @@ export const recitationRouter = (() => {
         endLiveStage(liveStages, "tracker", "succeeded");
         const omission = trackerUpdate.omission;
         if (omission) beginLiveStage(liveStages, "decision");
-        const tutor = omission ? applyTrustedTutorLiveOmission(input.session, omission) : null;
+        const tutor = omission ? decideTutorLiveOmission(session, omission) : null;
         if (tutor) endLiveStage(liveStages, "decision", tutor.status === "updated" && tutor.session ? "succeeded" : tutor.status === "stale" ? "stale" : "rejected");
         if (tutor && (tutor.status !== "updated" || !tutor.session)) {
-          abortContinuousTutorInput(input.streamId, input.sequence);
+          await abortContinuousTutorInput(claim);
           return {
             acknowledgement: liveAcknowledgement(tutor.status === "stale" ? "stale" : "rejected", input, reservation.snapshot.lastSequence),
             stream: reservation.snapshot,
@@ -1202,25 +1275,27 @@ export const recitationRouter = (() => {
           outcome: tutor ? tutorOutcome(tutor) : null,
         };
         beginLiveStage(liveStages, "commit");
-        const committed = commitContinuousTutorInput({
-          streamId: input.streamId,
+        const committed = await commitContinuousTutorInput({
+          claim,
           turnId: input.turnId,
           chunkId: input.chunkId,
           sequence: input.sequence,
+          previousSession: session,
           tutorSession: trustedSession,
           directive: nextChannel,
           tracker: trackerUpdate.tracker,
           replay,
         });
-        endLiveStage(liveStages, "commit", committed ? "succeeded" : "failed");
-        if (!committed) throw new TRPCError({ code: "CONFLICT", message: "The live chunk could not be committed." });
+        endLiveStage(liveStages, "commit", committed.status === "committed" ? "succeeded" : committed.status === "session-moved" ? "stale" : "failed");
+        if (committed.status === "session-moved") return await supersededLiveInput(replay.recognitionStatus, replay.timing);
+        if (committed.status !== "committed") throw new TRPCError({ code: "CONFLICT", message: "The live chunk could not be committed." });
         return {
           acknowledgement: committed.acknowledgement,
           stream: committed.snapshot,
           ...replay,
         };
       } catch (error) {
-        abortContinuousTutorInput(input.streamId, input.sequence);
+        await abortContinuousTutorInput(claim);
         if (error instanceof TRPCError) throw error;
         throw new TRPCError({
           code: "BAD_GATEWAY",

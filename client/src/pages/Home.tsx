@@ -94,7 +94,7 @@ import { createFinalAttemptTrace } from "@/lib/validationCapture";
 import { HANDS_FREE_TIMING, handsFreePlanFor, type HandsFreePlan } from "@/lib/handsFreePlan";
 import { createCoachSpeechProvider, getLastNeuralDiagnostic, type CoachSpeechProvider, type CoachSpeechTextResolver, type NeuralDiagnostic } from "@/lib/coachSpeechProvider";
 import { interruptHandoff, interruptsCapture, type LiveTutorServerEvent } from "@/lib/tutorLiveTransport";
-import { useLiveRecitationStream, type LiveAnswerMeta } from "@/hooks/useLiveRecitationStream";
+import { LIVE_PAUSE, rateLimitPauseMs, useLiveRecitationStream, type LiveAnswerMeta } from "@/hooks/useLiveRecitationStream";
 import type { MasteryState } from "@shared/memorization";
 import {
   createVerseFollowingPosition,
@@ -457,6 +457,8 @@ export default function Home() {
     revision: number | null;
   } | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  /** Set when the server asked to wait: how long before listening again. */
+  const relistenAfterMsRef = useRef<number | null>(null);
   const [learningLevel, setLearningLevel] = useState<LearningLevel>("qaida");
   const [selectedLetter, setSelectedLetter] = useState(0);
   const [coachAudioOn, setCoachAudioOn] = useState(true);
@@ -1188,8 +1190,8 @@ export default function Home() {
         });
         trace.responded("tutor", handoff);
         if (handoff.tutor.status === "lost" && handsFreeOnRef.current) {
-          // Hands-free, and the server no longer has this lesson (a recycled
-          // instance). Fail closed into the reconnect state: capture stops,
+          // Hands-free, and the server no longer has this lesson (it
+          // expired). Fail closed into the reconnect state: capture stops,
           // nothing is applied, the Quran does not move, and the panel stays
           // up with its Restart, which re-opens a fresh lesson at this ayah
           // through `startLesson`'s repair. The last trusted turn is kept on
@@ -1342,9 +1344,16 @@ export default function Home() {
       const requestFailure = classifyReviewRequestError(error);
       const message = requestFailure === "rate-limited"
         ? t("recorder.rateLimited")
-        : requestFailure === "connection-failed"
-          ? t("recorder.connectionFailed")
-          : t("recorder.reviewFailed");
+        : requestFailure === "temporarily-unavailable"
+          ? t("recorder.temporarilyUnavailable")
+          : requestFailure === "connection-failed"
+            ? t("recorder.connectionFailed")
+            : t("recorder.reviewFailed");
+      // Read by the hands-free turn that made this request; nobody else waits.
+      relistenAfterMsRef.current = !handsFreeOnRef.current ? null
+        : requestFailure === "rate-limited" ? rateLimitPauseMs(error)
+          : requestFailure === "temporarily-unavailable" ? LIVE_PAUSE.unavailableMs
+            : null;
       setReviewError(message);
       setRecorderMessage(message);
     }
@@ -1723,6 +1732,8 @@ export default function Home() {
   // a timer that outlives the render it was armed in, so it is reached through
   // a ref. The same reason `tutorRef` exists.
   const reviewRecordingRef = useRef(reviewRecording);
+  const relistenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(relistenTimerRef.current), []);
   reviewRecordingRef.current = reviewRecording;
 
   /**
@@ -1755,6 +1766,18 @@ export default function Home() {
         // microphone again. A lesson that could get stuck on "Checking" because
         // one request failed would be worse than one that simply listens again.
         continuousRef.current?.setChecking(false);
+        // The server said "not now", so the lesson has not moved and no new
+        // plan is coming to open the microphone. Do it here, in the scope the
+        // tutor last asked for, once the wait is over.
+        const relistenAfterMs = relistenAfterMsRef.current;
+        relistenAfterMsRef.current = null;
+        if (relistenAfterMs !== null) {
+          clearTimeout(relistenTimerRef.current);
+          relistenTimerRef.current = setTimeout(() => {
+            const scope = pageAudioResumeRef.current;
+            if (handsFreeOnRef.current && scope) continuousRef.current?.listen(scope);
+          }, relistenAfterMs);
+        }
       }
     })();
   }, []);
@@ -1951,6 +1974,8 @@ export default function Home() {
     onAttemptTrace: validationWiring.traceAttempt,
   });
   liveStreamRef.current = liveStream;
+  const setInterimPace = continuous.setInterimPace;
+  useEffect(() => setInterimPace(liveStream.chunkIntervalMs), [setInterimPace, liveStream.chunkIntervalMs]);
 
   /**
    * The server no longer has this lesson.
@@ -1999,11 +2024,9 @@ export default function Home() {
    *
    * Still one press. A second is only ever needed if the server did not answer.
    *
-   * A recycled server is the same shape of failure with a different cause.
-   * The tutor sessions live in the API instance's memory, so when that
-   * instance is replaced between Study opening and Start being pressed, the
-   * `start` intent lands somewhere the lesson never existed and comes back
-   * `lost`. `startLesson` re-opens the session at the same position and
+   * A lesson that has expired is the same shape of failure with a different
+   * cause: Study was left open past the session's lifetime, so the `start`
+   * intent comes back `lost`. `startLesson` re-opens the session at the same position and
    * retries the intent once — still one press — and only stores the final
    * outcome, so a repaired `lost` never unmounts the tutor panel mid-press.
    */
@@ -2015,7 +2038,7 @@ export default function Home() {
     const ready = await continuousRef.current.start();
     if (!ready) return;
     // `startLesson` awaits the trusted handoff — the barrier above — and
-    // repairs a `lost` from a recycled server instance by re-opening the
+    // repairs a `lost` from an expired session by re-opening the
     // lesson once, still within this press.
     const handoff = await tutorRef.current.startLesson();
     if (!handoff || handoff.status === "lost") {
@@ -2023,10 +2046,12 @@ export default function Home() {
       // revision we cannot vouch for, so nothing starts: the microphone goes
       // back and Study's own controls are there, working, as they always are.
       continuousRef.current.stop();
+      if (!handoff) setReviewError(t("recorder.temporarilyUnavailable"));
       return;
     }
+    setReviewError(null);
     setHandsFreeOn(true);
-  }, [playback]);
+  }, [playback, t]);
 
   const handsFreeOptions: HandsFreeOption[] = (() => {
     if (!handsFreeOn || !tutor.turn) return [];

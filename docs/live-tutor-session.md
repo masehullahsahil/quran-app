@@ -36,12 +36,37 @@ only the opaque session id, expected revision, and a structured learner intent
 or timing event. The server loads the authoritative session and rejects stale
 revisions with `refresh-session`.
 
-The v1 store is an intentionally bounded, process-local map. A process restart,
-serverless cold start, or request routed to another instance can lose a live
-session. The server returns `lost-session` with no session or advancement and
-the client must safely re-establish the lesson from the existing Study state.
-It never silently recreates progress, and this store is not a competing
-progress database.
+### Where the session is kept
+
+`server/tutorStateStore.ts` keeps the session in the Redis REST store that the
+rate limiter already uses, so any server instance can answer the next request.
+
+| Entry | Lifetime |
+|---|---|
+| Tutor session | 2 hours, renewed on every use |
+| Live stream | 15 minutes, renewed on every chunk |
+| In-progress lock on a stream | 65 seconds, just past the 60-second function limit |
+
+Keys start with `miqra:tutor:v1:<environment>:`, where the environment comes
+from `VERCEL_ENV`, so preview and production can share one database.
+
+- **Saving.** Every save names the revision it was decided from. If the lesson
+  has moved, nothing is written and the caller gets `stale` with the current
+  lesson. A live correction and a finished recording can therefore never
+  overwrite each other.
+- **Lost.** The store answered and has no such session, normally because it
+  expired. The server returns `lost-session` with no session or advancement and
+  the client re-establishes the lesson from the existing Study state.
+- **Unavailable.** The store did not answer. Every route fails with
+  `SERVICE_UNAVAILABLE`, nothing advances, and the lesson is still there when
+  the store returns. It is never reported as lost, and the server never falls
+  back to its own memory. Setting only one of the two variables counts as
+  unavailable.
+- **Local development.** With neither variable set, entries live in the process.
+
+Stored values hold Quran position, revisions, random ids, and correction
+targets. They hold no audio, transcript, heard word, or user identity. This is
+not a progress database, and it never silently recreates progress.
 
 ## Inputs and actions
 
@@ -104,5 +129,4 @@ not contain audio or transcripts.
 
 Continuous conversation still needs client Study mounting, a multilingual
 intent resolver, VAD/stream event production, conversation wording, playback
-orchestration, reconnect handling, and durable or shared live-session storage
-for multi-instance deployment.
+orchestration, and reconnect handling.

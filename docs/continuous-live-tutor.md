@@ -63,13 +63,13 @@ focused-word turn.
 
 ## Ordering and retries
 
-The process-local coordinator accepts exactly the next sequence and reserves
+The coordinator accepts exactly the next sequence and reserves
 one in-flight input per stream. It rejects sequence gaps, older arrivals, stale
 Tutor revisions, and stream/session mismatches before transcription.
 
 Chunk ids deduplicate incremental retries. Turn ids deduplicate completed
 utterances. A SHA-256 digest also catches a network retry sent under a new id;
-the digest is never logged or returned. Processed identifiers are bounded, and
+the digest is never logged or returned, and expires with the stream. Processed identifiers are bounded, and
 only the latest committed response is retained for immediate retry recovery. A
 duplicate of that latest input replays the original trusted event, Tutor
 handoff, directive, and recitation result without invoking the provider or
@@ -78,9 +78,29 @@ resurfacing stale teaching actions. Duplicate full-ayah success therefore
 cannot advance twice, and duplicate omission evidence cannot create a second
 correction or strand the learner without its target.
 
-Like the v1 Tutor session itself, this coordinator is process-local. Losing a
-serverless instance returns `lost-stream` and applies no recitation result or
-progress. Durable multi-instance recovery remains future work.
+The stored copy of that response has its transcript and heard words removed, so
+a replayed result carries the same verdicts but shows no heard words.
+
+The stream is kept in the shared store described in
+[live-tutor-session.md](live-tutor-session.md). A chunk's result, the Tutor
+turn it caused, and the release of the stream's lock are written together or
+not at all. A stream unused for 15 minutes returns `lost-stream` and applies no
+recitation result or progress. If a request dies while holding the lock, the
+stream accepts chunks again after 65 seconds.
+
+## Pacing and waiting
+
+`startLive` returns `chunkIntervalMs`, the time between rolling chunks: 4 seconds
+for a guest and 2 seconds for a signed-in learner. That is 15 and 30 chunks a
+minute, under the live limits of 16 and 32. The hourly limits (120 and 300) are
+reached after about 8 and 10 minutes of continuous recitation.
+
+| The server answers | The browser |
+|---|---|
+| Nothing (network failure) | Sends the same request again, 3 tries in all, then finishes the lesson on completed turns |
+| `TOO_MANY_REQUESTS` | Sends no chunks until `retryAfterSeconds` has passed, then carries on in the same stream |
+| `SERVICE_UNAVAILABLE` | Sends the same request again every 5 seconds until the store answers |
+| Any other error | Drops that chunk; 3 in a row end live chunks for the session |
 
 ## Automatic channel policy
 

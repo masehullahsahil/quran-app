@@ -42,6 +42,9 @@ export type TutorHandoffStatus = TutorHandoff["status"];
 /** What the server needs to find the lesson: an id and the revision we saw. */
 export type TutorSessionReference = { sessionId: string; revision: number };
 
+/** Wait before asking again for a lesson that could not be opened. */
+export const TUTOR_REOPEN_DELAY_MS = 5_000;
+
 export type UseLiveTutorInput = {
   surah: number;
   ayah: number;
@@ -70,10 +73,8 @@ export type LiveTutorController = {
    * Resolves once the server has answered *and* the answer has been stored,
    * so a caller that needs the lesson to have actually moved before doing
    * something else can order the two — the await is the barrier that keeps
-   * the live stream from binding to the revision this intent replaces. The tutor
-   * sessions live in the API instance's memory, so when that instance is
-   * recycled between Study opening and Start being pressed, the `start`
-   * intent lands somewhere the lesson never existed and comes back `lost`.
+   * the live stream from binding to the revision this intent replaces. A lesson
+   * left untouched past its lifetime comes back `lost`.
    * In that case the session is re-opened at the same position and the
    * intent is retried once, still within the one press. Only the final
    * outcome is stored: a `lost` the retry repairs never reaches the screen,
@@ -115,6 +116,16 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
    * would turn one honest failure into a loop of new sessions.
    */
   const lostFor = useRef<string | null>(null);
+  /**
+   * Set while waiting to ask again after an open failed. Without the wait the
+   * effect below asks again on the very next render, and with the server's
+   * lesson store down that is a request loop.
+   */
+  const reopenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [, retryOpen] = useState(0);
+  useEffect(() => () => { if (reopenTimer.current !== null) clearTimeout(reopenTimer.current); }, []);
+  /** The last turn failed because the lesson store did not answer. */
+  const unavailable = useRef(false);
 
   /**
    * Store what the server said.
@@ -192,7 +203,14 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
       // A tutor that cannot be reached is not an error a learner should read;
       // Study falls back to the surfaces it had before, which still work.
       .catch(() => {
-        openedFor.current = null;
+        if (openedFor.current !== key || sessionRef.current) return;
+        if (reopenTimer.current !== null) clearTimeout(reopenTimer.current);
+        reopenTimer.current = setTimeout(() => {
+          reopenTimer.current = null;
+          if (openedFor.current !== key || sessionRef.current) return;
+          openedFor.current = null;
+          retryOpen((count) => count + 1);
+        }, TUTOR_REOPEN_DELAY_MS);
       });
   }, [input.enabled, input.surah, input.ayah, input.totalAyahs, input.learnerLanguage, start, remember, clear]);
 
@@ -206,6 +224,7 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
   const sendRaw = useCallback(
     async (event: PublicTutorEvent): Promise<TutorHandoff | null> => {
       const session = sessionRef.current;
+      unavailable.current = false;
       if (!session || !advance?.mutateAsync) return null;
       const answer = await advance
         .mutateAsync({
@@ -216,7 +235,11 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
         })
         // A failed turn is not a failed lesson: the caller decides what a
         // null answer means, and the last known state stands untouched.
-        .catch(() => null);
+        .catch((error: unknown) => {
+          unavailable.current =
+            (error as { data?: { code?: unknown } } | null)?.data?.code === "SERVICE_UNAVAILABLE";
+          return null;
+        });
       return answer;
     },
     [advance],
@@ -289,7 +312,7 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
   }, [start]);
 
   /**
-   * Begin the hands-free lesson, repairing a recycled server on the way.
+   * Begin the hands-free lesson, repairing an expired one on the way.
    *
    * A `lost` (or missing) answer to the `start` intent is retried once
    * against a freshly re-opened session at the same position; anything else
@@ -303,6 +326,9 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
       remember(first);
       return first;
     }
+    // The lesson is still in the store, which is not answering. Opening another
+    // would throw away the learner's place in this one.
+    if (unavailable.current) return null;
     const session = await reopenSession();
     if (!session) {
       // Nothing to repair with. The loss is stored now, and the lesson ends

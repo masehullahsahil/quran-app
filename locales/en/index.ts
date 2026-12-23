@@ -538,6 +538,7 @@ export const strings = {
   "recorder.reviewFailed": "The recording could not be reviewed. Please try a shorter clip.",
   "recorder.rateLimited": "You made several review attempts quickly. Please wait a minute, then try the ayah again.",
   "recorder.connectionFailed": "The review request could not reach the server. Check your connection and try again.",
+  "recorder.temporarilyUnavailable": "The recitation review is temporarily unavailable. Your place is kept. Please try again shortly.",
   "recorder.empty": "No audio was captured. Check microphone access, then record the ayah again.",
   "recorder.retryNow": "Try recording again",
   "recorder.tooLarge": "That recording is {size} MB, over the {limit} MB limit, so it was not sent for review. Record one ayah at a calm pace and try again.",
