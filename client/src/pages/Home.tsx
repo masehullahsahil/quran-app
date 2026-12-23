@@ -1732,8 +1732,8 @@ export default function Home() {
   // a timer that outlives the render it was armed in, so it is reached through
   // a ref. The same reason `tutorRef` exists.
   const reviewRecordingRef = useRef(reviewRecording);
-  const relistenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(relistenTimerRef.current), []);
+  /** When the server asked to wait: the earliest moment to listen again. */
+  const relistenNotBeforeRef = useRef<number | null>(null);
   reviewRecordingRef.current = reviewRecording;
 
   /**
@@ -1765,19 +1765,12 @@ export default function Home() {
         // learner is no longer being checked, and the next plan may open the
         // microphone again. A lesson that could get stuck on "Checking" because
         // one request failed would be worse than one that simply listens again.
-        continuousRef.current?.setChecking(false);
-        // The server said "not now", so the lesson has not moved and no new
-        // plan is coming to open the microphone. Do it here, in the scope the
-        // tutor last asked for, once the wait is over.
+        // Where the server said "not now", the wait it asked for is kept: the
+        // effect that reopens an idle microphone reads it.
         const relistenAfterMs = relistenAfterMsRef.current;
         relistenAfterMsRef.current = null;
-        if (relistenAfterMs !== null) {
-          clearTimeout(relistenTimerRef.current);
-          relistenTimerRef.current = setTimeout(() => {
-            const scope = pageAudioResumeRef.current;
-            if (handsFreeOnRef.current && scope) continuousRef.current?.listen(scope);
-          }, relistenAfterMs);
-        }
+        relistenNotBeforeRef.current = relistenAfterMs === null ? null : Date.now() + relistenAfterMs;
+        continuousRef.current?.setChecking(false);
       }
     })();
   }, []);
@@ -1868,15 +1861,17 @@ export default function Home() {
           canPlayAyah: !audioUnavailable,
           onScreen: handsFreeTurn.session.surah === surahNumber
             && handsFreeTurn.session.ayah === displayedAyahNumber,
+          totalWords: expectedWords.length,
         })
       : null
-  ), [handsFreeOn, handsFreeTurn, handsFreeWordUrl, audioUnavailable, surahNumber, displayedAyahNumber]);
+  ), [handsFreeOn, handsFreeTurn, handsFreeWordUrl, audioUnavailable, surahNumber, displayedAyahNumber, expectedWords.length]);
 
   const handsFreeRunnable = handsFreeOn
     && continuous.active
     && continuous.state !== "paused"
     && continuous.state !== "session-lost"
     && continuous.state !== "microphone-unavailable";
+  const serverPaused = handsFreeTurn?.session.phase === "paused";
 
   const playback = useTutorPlaybackOrchestrator({
     plan: handsFreePlan,
@@ -1891,7 +1886,9 @@ export default function Home() {
     holdForPlayback: continuous.holdForPlayback,
     releasePlayback: continuous.releasePlayback,
     listen: continuous.listen,
-    enabled: handsFreeRunnable,
+    // Until the server has answered Carry on, its last turn is still "paused".
+    // Performing that would tell a learner who is back that they are away.
+    enabled: handsFreeRunnable && !serverPaused,
     onInstrument: validationWiring.instrumentPlayback,
   });
 
@@ -1928,6 +1925,37 @@ export default function Home() {
     }, HANDS_FREE_TIMING.resumeDelayMs);
     return () => clearTimeout(timer);
   }, [handsFreeOn, pageAudioActive]);
+
+  /**
+   * A running lesson never sits with a closed microphone.
+   *
+   * Normally the tutor's next plan opens it. Some answers bring no new plan: a
+   * recording that could not be reviewed, a turn the server refused, a long
+   * silence that ended the turn, a Pause that never reached the server. Each of
+   * those left "Waiting for you" on screen with nothing listening. So whenever
+   * the lesson is running, silent and closed, the scope the tutor last named is
+   * opened again. This decides nothing about the recitation, and `listen`
+   * itself still refuses while the app is audible, checking or paused.
+   */
+  const microphoneIdle = handsFreeRunnable && continuous.state === "waiting" && !playback.performing && !pageAudioActive;
+  useEffect(() => {
+    if (!microphoneIdle || !pageAudioResume) return;
+    const notBefore = relistenNotBeforeRef.current;
+    const timer = setTimeout(() => {
+      relistenNotBeforeRef.current = null;
+      continuousRef.current.listen(pageAudioResume);
+    }, notBefore === null ? HANDS_FREE_TIMING.relistenMs : Math.max(0, notBefore - Date.now()));
+    return () => clearTimeout(timer);
+  }, [microphoneIdle, pageAudioResume]);
+
+  // The learner pressed Carry on and the server still has the lesson paused:
+  // the request was lost. Ask again, or nothing they recite would be accepted.
+  const resumeUnanswered = handsFreeRunnable && serverPaused && !tutor.busy;
+  useEffect(() => {
+    if (!resumeUnanswered) return;
+    const timer = setTimeout(() => tutorRef.current.sendIntent("resume"), HANDS_FREE_TIMING.resumeRetryMs);
+    return () => clearTimeout(timer);
+  }, [resumeUnanswered]);
 
   /**
    * Codex's live tracking (#61), wired.

@@ -39,6 +39,12 @@ type RouterOutputs = inferRouterOutputs<AppRouter>;
 export type TutorHandoff = RouterOutputs["tutor"]["turn"];
 export type TutorHandoffStatus = TutorHandoff["status"];
 
+/**
+ * How long one request may hold up the next. Requests go in the order they were
+ * asked for, but one that hangs must not stop the learner ending the lesson.
+ */
+const TURN_QUEUE_MAX_WAIT_MS = 4_000;
+
 /** What the server needs to find the lesson: an id and the revision we saw. */
 export type TutorSessionReference = { sessionId: string; revision: number };
 
@@ -61,6 +67,8 @@ export type LiveTutorController = {
   status: "idle" | TutorHandoffStatus;
   /** True once a trusted session exists and its action is usable. */
   active: boolean;
+  /** True while an intent or timing event is waiting for the server's answer. */
+  busy: boolean;
   /**
    * The reference to send with a trusted recording. Null when there is no
    * session, which is exactly when Study must use its ordinary path instead.
@@ -78,8 +86,10 @@ export type LiveTutorController = {
    * In that case the session is re-opened at the same position and the
    * intent is retried once, still within the one press. Only the final
    * outcome is stored: a `lost` the retry repairs never reaches the screen,
-   * so the tutor panel does not flicker away and back mid-press. Resolves
-   * null when the lesson could not begin at all.
+   * so the tutor panel does not flicker away and back mid-press. A lesson that
+   * was finished is replaced the same way, because the server never restarts
+   * one, and a paused lesson is resumed. Resolves null when the lesson could
+   * not begin at all.
    */
   startLesson: () => Promise<TutorHandoff | null>;
   sendTiming: (timing: TutorTimingEvent) => void;
@@ -154,6 +164,11 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
       setState({ turn: null, status: "lost" });
       return;
     }
+    // Answers can arrive out of order: a recording's review that took longer
+    // than the Pause pressed after it, or one for a lesson since replaced. The
+    // newest description of the current lesson is the one that stands.
+    const held = sessionRef.current;
+    if (held && (held.sessionId !== handoff.session.sessionId || held.revision > handoff.session.revision)) return;
     sessionRef.current = handoff.session;
     setState({ turn: { session: handoff.session, action: handoff.action }, status: handoff.status });
   }, []);
@@ -221,7 +236,7 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
    * `send` below is the storing variant. `startLesson` needs the raw answer
    * so a `lost` it is about to repair never touches the screen.
    */
-  const sendRaw = useCallback(
+  const sendOnce = useCallback(
     async (event: PublicTutorEvent): Promise<TutorHandoff | null> => {
       const session = sessionRef.current;
       unavailable.current = false;
@@ -243,6 +258,53 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
       return answer;
     },
     [advance],
+  );
+
+  /**
+   * One request at a time, in the order they were asked for.
+   *
+   * Each names the revision the one before it produced. Sent together, a Pause
+   * and the Carry on pressed straight after it name the same revision, the
+   * second is refused as stale, and the lesson stays paused for a learner who
+   * is already reciting. A `stale` answer also means something else moved the
+   * lesson first — a live correction, a review — and what the learner pressed
+   * still stands, so an intent is asked once more against where it is now.
+   */
+  const queue = useRef<Promise<unknown> | null>(null);
+  const waiting = useRef(0);
+  const [busy, setBusy] = useState(false);
+  const sendRaw = useCallback(
+    async (event: PublicTutorEvent): Promise<TutorHandoff | null> => {
+      const ahead = queue.current;
+      const run = async () => {
+        if (ahead) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([ahead, new Promise((resolve) => { timer = setTimeout(resolve, TURN_QUEUE_MAX_WAIT_MS); })]);
+          clearTimeout(timer);
+        }
+        const answer = await sendOnce(event);
+        if (answer?.status !== "stale" || event.type !== "intent") return answer;
+        if (sessionRef.current?.sessionId !== answer.session.sessionId) return answer;
+        sessionRef.current = answer.session;
+        return (await sendOnce(event)) ?? answer;
+      };
+      waiting.current += 1;
+      setBusy(true);
+      const mine = run().then((answer) => {
+        // Before the next request in the queue names a revision.
+        const held = sessionRef.current;
+        if (answer?.session && held?.sessionId === answer.session.sessionId && held.revision < answer.session.revision) {
+          sessionRef.current = answer.session;
+        }
+        return answer;
+      }).finally(() => {
+        waiting.current -= 1;
+        if (waiting.current === 0) setBusy(false);
+      });
+      queue.current = mine;
+      return mine;
+    },
+    [sendOnce],
   );
 
   /**
@@ -322,7 +384,18 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
   const startLesson = useCallback(async (): Promise<TutorHandoff | null> => {
     const event: PublicTutorEvent = { type: "intent", intent: "start" };
     const first = await sendRaw(event);
-    if (first && first.status !== "lost") {
+    // The server never restarts a finished lesson: it answers Start with "this
+    // is over". Listening to that lesson would hear nothing, so another is
+    // opened at the same ayah, as for a lost one.
+    const phase = first?.session?.phase;
+    const over = phase === "stopped" || phase === "completed";
+    if (first && phase === "paused") {
+      remember(first);
+      const resumed = await sendRaw({ type: "intent", intent: "resume" });
+      if (resumed) remember(resumed);
+      return resumed;
+    }
+    if (first && first.status !== "lost" && !over) {
       remember(first);
       return first;
     }
@@ -334,12 +407,12 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
       // Nothing to repair with. The loss is stored now, and the lesson ends
       // the way it always has when the tutor is unreachable.
       if (first) remember(first);
-      return first;
+      return over ? null : first;
     }
     const second = await sendRaw(event);
     if (second) remember(second);
-    else if (first) remember(first);
-    return second ?? first;
+    else if (first && !over) remember(first);
+    return second ?? (over ? null : first);
   }, [sendRaw, reopenSession, remember]);
 
   const session = state.turn?.session ?? null;
@@ -347,6 +420,7 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
     turn: state.turn,
     status: state.status,
     active: state.turn !== null,
+    busy,
     reference: session ? { sessionId: session.sessionId, revision: session.revision } : null,
     sendIntent: useCallback((intent: LearnerIntent) => { void send({ type: "intent", intent }); }, [send]),
     startLesson,

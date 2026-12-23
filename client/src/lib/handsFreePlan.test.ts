@@ -219,16 +219,60 @@ describe("nothing resumes when the lesson is not waiting on the learner", () => 
   });
 
   it("invents nothing when the server no longer has the lesson", () => {
-    // The recovery action a lost session comes back with. No correction is
+    // A refused request against a lesson that has ended. No correction is
     // described, no word is played, and nothing resumes.
+    const ended = applyLiveTutorEvent(opened().session, { type: "intent", intent: "stop" });
     const result = handsFreePlanFor({
-      session: opened().session,
-      action: { ...opened().action, kind: "refresh-session", reason: "stale-session" },
+      session: ended.session,
+      action: { ...ended.action, kind: "refresh-session", reason: "stale-session" },
       canPlayWord: true, canPlayAyah: true, onScreen: true,
     });
     expect(result.steps).toEqual([]);
     expect(result.resume).toBeNull();
     expect(result.terminal).toBe(true);
+  });
+
+  it("goes on listening, quietly, when a refused request names a lesson still running", () => {
+    const missed = applyLiveTutorEvent(opened().session, { type: "recitation", evidence: missedTheWord }).session;
+    const paused = applyLiveTutorEvent(opened().session, { type: "intent", intent: "pause" }).session;
+    const correcting = { ...missed, phase: "correcting-word" as const };
+    for (const [session, resume] of [[opened().session, "ayah"], [correcting, "word"], [paused, null]] as const) {
+      const result = handsFreePlanFor({
+        session, action: { ...opened().action, kind: "refresh-session", reason: "stale-session", nextChannel: "do-not-listen" },
+        canPlayWord: true, canPlayAyah: true, onScreen: true,
+      });
+      expect(result.steps).toEqual([]);
+      expect(result.resume).toBe(resume);
+      expect(result.terminal).toBe(false);
+    }
+  });
+});
+
+describe("an ayah left unfinished", () => {
+  const stoppedAt = (expectedWordIndex: number, totalWords: number, over: Partial<{ onScreen: boolean }> = {}) => {
+    const { session, action } = opened();
+    return handsFreePlanFor({
+      session: { ...session, phase: "listening", expectedWordIndex },
+      action: { ...action, kind: "continue-recitation", reason: "partial-recitation", nextChannel: "keep-listening" },
+      canPlayWord: true, canPlayAyah: true, onScreen: true, totalWords, ...over,
+    });
+  };
+
+  it("asks for the rest when one or two words are left", () => {
+    for (const expected of [3, 4]) {
+      expect(spoken(stoppedAt(expected, 4))).toEqual(["handsfree.finishTheAyah"]);
+      expect(stoppedAt(expected, 4).resume).toBe("ayah");
+    }
+  });
+
+  it("stays quiet while the learner breathes in the middle of a longer one", () => {
+    expect(stoppedAt(4, 20).steps).toEqual([]);
+    expect(stoppedAt(4, 20).resume).toBe("ayah");
+  });
+
+  it("asks for nothing when the ayah has not been started or is not on screen", () => {
+    expect(stoppedAt(1, 2).steps).toEqual([]);
+    expect(stoppedAt(4, 4, { onScreen: false }).steps).toEqual([]);
   });
 });
 

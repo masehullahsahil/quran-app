@@ -184,6 +184,34 @@ uncertain line's own tail opened the next turn. Four layers now stop this:
 Uncertain evidence never advances position: only a validated `ayah_completed`
 moves the ayah. No correction threshold or alignment rule changed.
 
+## A running lesson keeps listening
+
+Phone test, 22 December: 1:2 recited without `العالمين` was held correctly, but
+the tutor said nothing, and later the screen showed "Stopped for now", "Waiting
+for you" and Pause / Finish while the microphone was closed. The position rules
+were right; the conversation around them was not.
+
+- **An ayah left one or two words short is asked for.** The server still answers
+  `continue-recitation` / `partial-recitation`. The page now says "Almost there.
+  Finish the ayah." and listens. It does not call the missing words a mistake,
+  and it stays quiet when more than two words are left, because that is usually
+  a breath. Only the missing ending is needed to complete the ayah, as before.
+- **Start after Finish opens a new lesson at the same ayah.** The server never
+  restarts a stopped or completed lesson, and the page used to treat its
+  "this is over" answer as a started one.
+- **Learner requests are sent one at a time, in order.** Pause and Carry on
+  pressed together used to name the same revision, so Carry on was refused as
+  stale. A stale intent is asked once more against the current revision.
+- **A stale or refused request does not end a running lesson.** The microphone
+  reopens in the scope the lesson is in.
+- **The microphone never stays closed in a running lesson.** If no new turn
+  opens it within `relistenMs` (a failed review, a refused turn, 45 seconds of
+  silence), the page reopens it in the scope the tutor last named, after any
+  wait the server asked for. If Carry on was lost, it is sent again.
+
+None of this changes alignment, evidence thresholds, rate limits or the server's
+decisions.
+
 ## Current limitations
 
 This PR supplies the shared/server contract and deterministic orchestration;

@@ -199,6 +199,7 @@ export const strings: TranslatableStrings = {
   "handsfree.listenToTheWord": "به کلمه گوش کنید.",
   "handsfree.goodContinue": "خوب است. ادامه بدهید.",
   "handsfree.carryOn": "از همان جایی که ایستادیم ادامه می‌دهیم.",
+  "handsfree.finishTheAyah": "کم مانده است. آیت را تمام کنید.",
   "handsfree.pause": "توقف",
   "handsfree.resume": "ادامه",
   "handsfree.stop": "پایان",

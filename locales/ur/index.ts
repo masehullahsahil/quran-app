@@ -198,6 +198,7 @@ export const strings: TranslatableStrings = {
   "handsfree.listenToTheWord": "لفظ کو سنیے۔",
   "handsfree.goodContinue": "اچھا۔ آگے بڑھیے۔",
   "handsfree.carryOn": "جہاں رکے تھے وہیں سے آگے چلتے ہیں۔",
+  "handsfree.finishTheAyah": "تھوڑا سا باقی ہے۔ آیت پوری کریں۔",
   "handsfree.pause": "وقفہ",
   "handsfree.resume": "آگے بڑھیں",
   "handsfree.stop": "ختم",

@@ -37,6 +37,7 @@ import { getTrustedTutorSession, resetLiveTutorSessionsForTests } from "../../..
 import { SUPPORTED_LANGUAGE_CODES } from "@shared/languages";
 import { loadLocale } from "@locales/index";
 import en from "@locales/en";
+import { normalizeForSpeech } from "@/lib/coachSpeechProvider";
 import { VOICE_ACTIVITY_DEFAULTS } from "@/lib/voiceActivity";
 import { LIVE_CHUNK_INTERVAL_MS } from "@shared/liveRecitation";
 import { LIVE_PAUSE, LIVE_RETRY } from "@/hooks/useLiveRecitationStream";
@@ -76,6 +77,8 @@ type LiveAnswer = {
  * the server has committed and the browser does not know it.
  */
 type LiveControl = {
+  /** Fail only this procedure, this many times, before it reaches the server. */
+  failNext?: { name: string; remaining: number };
   /** Answer every tutor and live request with this error. */
   refuse?: { code: string; retryAfterSeconds?: number };
   turnDelayMs?: number;
@@ -143,6 +146,11 @@ vi.mock("@/lib/trpc", () => {
         // it apart from the case above.
         await (caller[group] as Record<string, (value: unknown) => Promise<unknown>>)[procedure](input);
         throw new Error("response lost");
+      }
+
+      if (control?.failNext && control.failNext.name === name && control.failNext.remaining > 0) {
+        control.failNext.remaining -= 1;
+        throw new Error("network unreachable");
       }
 
       // The lesson store is not answering: what every one of these routes
@@ -244,6 +252,8 @@ function context(): TrpcContext {
 /* ---------------------------------------------------------- the audio rig */
 
 const played: string[] = [];
+/** Every sentence handed to the speech synthesiser. */
+const spokenText: string[] = [];
 const tracks: { stopped: boolean }[] = [];
 let inputLevel = 0;
 let clock = 0;
@@ -394,6 +404,7 @@ beforeEach(async () => {
   document.documentElement.dir = "ltr";
   routerCalls.length = 0;
   played.length = 0;
+  spokenText.length = 0;
   tracks.length = 0;
   transcribed.length = 0;
   transcripts = [];
@@ -439,7 +450,10 @@ beforeEach(async () => {
   (globalThis as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
   (window as unknown as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
   (globalThis as { speechSynthesis?: unknown }).speechSynthesis = {
-    speak: (utterance: { onend?: (() => void) | null }) => utterance?.onend?.(),
+    speak: (utterance: { text?: string; onend?: (() => void) | null }) => {
+      spokenText.push(utterance?.text ?? "");
+      utterance?.onend?.();
+    },
     cancel: () => {}, getVoices: () => [{ lang: "en-US", name: "Test English" }],
   };
   (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = class {
@@ -1362,5 +1376,139 @@ describe("a server that asks the learner to wait", () => {
     await settle(20);
     // One per ayah visited on the way in; none repeated by re-rendering.
     expect(callsTo("tutor.start").length).toBeLessThanOrEqual(2);
+  });
+});
+
+/* ------------- Phone test, 22 Dec: 1:2 without its last word, then a pause */
+
+describe("the last word is missing, and the learner comes back for it", () => {
+  const WITHOUT_LAST = "الحمد لله رب";
+  const LAST_WORD = "العالمين";
+  const shownAyah = () => container.querySelector(".study-index")?.textContent;
+  const listening = () => inState("learner-listening")() || inState("learner-speaking")();
+  const controlButton = (key: "handsfree.pause" | "handsfree.resume" | "handsfree.stop") =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>(".handsfree-control"))
+      .find((node) => (node.textContent ?? "").includes(en.strings[key]!));
+  const prompt = () => normalizeForSpeech(en.strings["handsfree.finishTheAyah"]);
+
+  /** One short turn. Its rolling chunk and its review both hear the same words. */
+  async function say(transcript: string) {
+    transcripts = [transcript, transcript, transcript];
+    const before = callsTo("recitation.evaluateWithTutor").length;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await until(() => callsTo("recitation.evaluateWithTutor").length > before);
+    await settle(8);
+  }
+
+  async function stopBeforeTheLastWord() {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    await say(WITHOUT_LAST);
+    expect(shownAyah()).toBe("02");
+  }
+
+  it("asks for the rest of the ayah instead of staying silent, then takes only that word", async () => {
+    await stopBeforeTheLastWord();
+    expect(await until(listening)).toBe(true);
+    expect(spokenText).toContain(prompt());
+    // An unfinished ayah is not a mistake: nothing is called missed.
+    expect(spokenText).not.toContain(normalizeForSpeech(en.strings["tutor.wordMissed"]));
+
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("hears the last word after Pause and Carry on, and asks for it again", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    await click(controlButton("handsfree.pause"));
+    const before = spokenText.length;
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening)).toBe(true);
+    expect(spokenText.slice(before)).toContain(prompt());
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("listens again when Carry on is pressed before the server has answered Pause", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    control().turnDelayMs = 150;
+    await act(async () => { controlButton("handsfree.pause")!.click(); });
+    await act(async () => { controlButton("handsfree.resume")!.click(); });
+    expect(await until(() => callsTo("tutor.turn").filter((call) => (call.input.event as { intent: string }).intent === "resume").length > 0)).toBe(true);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+    expect(await until(listening)).toBe(true);
+    control().turnDelayMs = 0;
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it.each(["pause", "resume"] as const)("listens again when the %s request never reaches the server", async (lost) => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    if (lost === "pause") control().failNext = { name: "tutor.turn", remaining: 1 };
+    await click(controlButton("handsfree.pause"));
+    if (lost === "resume") control().failNext = { name: "tutor.turn", remaining: 1 };
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 6_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 15_000);
+
+  it("listens when Start follows Finish before the server has answered", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    // Finish and Start, one straight after the other, on a slow connection.
+    control().turnDelayMs = 120;
+    await act(async () => { controlButton("handsfree.stop")!.click(); });
+    await startLiveTutor();
+    expect(await until(listening)).toBe(true);
+    expect(text()).not.toContain(en.strings["tutor.stopped"]!);
+  }, 15_000);
+
+  it("starts a lesson that listens after Finish, on the same ayah", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    const first = openedSessionId();
+    await click(controlButton("handsfree.stop"));
+    expect(container.querySelector(".handsfree-begin")).toBeTruthy();
+
+    await startLiveTutor();
+    // The report: tutor on, "Stopped for now", Pause/Finish, microphone deaf.
+    expect(listening()).toBe(true);
+    expect(text()).not.toContain(en.strings["tutor.stopped"]!);
+    expect(shownAyah()).toBe("02");
+    expect(openedSessionId()).not.toBe(first);
+
+    // Finish ended that recitation, so the new lesson wants the whole ayah.
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("listens again when the lesson moved on without this screen", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    // Another request saved first: the reference this browser holds is old.
+    await callerRef.current!.tutor.turn({
+      session: { sessionId: openedSessionId(), revision: await openedSessionRevision() },
+      event: { type: "intent", intent: "start" },
+    });
+    await say(LAST_WORD);
+    expect(await until(listening)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("listens again when the recording could not be reviewed", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    control().failNext = { name: "recitation.evaluateWithTutor", remaining: 1 };
+    await say(LAST_WORD);
+    expect(await until(listening, 6_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
   });
 });
