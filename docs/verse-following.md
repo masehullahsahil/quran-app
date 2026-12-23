@@ -12,9 +12,11 @@ The tracker does **not** align words. It consumes the result of the existing dyn
 
 The expected ayah is in the Uthmani script; a transcript arrives in standard (Imlaei) spelling, so `ذَٰلِكَ` is heard as `ذلك` and `ٱلصَّلَوٰةَ` as `الصلاة`. `server/uthmaniSpelling.ts` derives the standard spellings of an expected word from the marks printed on it, and the aligner accepts those. A word without such marks has one spelling. Recited letters stay required: `كتب` is not `كِتَـٰب`, and `ملك` is not `مَـٰلِكِ`.
 
+One rule is deliberate latitude rather than spelling. The alif after a plural waw (`يَكُونُوا۟`) is required in standard spelling, but it is never recited, so `يكونو` is accepted too: its absence is the recogniser's spelling, not the learner's mistake.
+
 Harakat are ignored on both sides, as before, so a mistake in a short vowel alone (`أَنْعَمْتُ` for `أَنْعَمْتَ`) is **not** detected. That is a limit of comparing text.
 
-`pnpm benchmark:quran-spelling` checks all of this over the whole Quran, including that no spelling rule lets one Quran word pass for another. It downloads its two source texts; none is committed.
+`pnpm benchmark:quran-spelling` checks all of this over the whole Quran, including that no spelling rule lets one Quran word pass for another, and lists every accepted spelling the standard text never uses. It downloads its two source texts; none is committed.
 
 ## State model
 
@@ -37,7 +39,7 @@ Harakat are ignored on both sides, as before, so a mistake in a short vowel alon
 Applied in order, with the first that matches winning:
 
 1. **No usable transcript** (transcription failed, or nothing was heard) → hold everything, `uncertain` / `none`.
-2. **Too few heard words** to act on → hold, `uncertain`.
+2. **Too few heard words** to act on → hold, `uncertain`. A learner [finishing from the end](#finishing-from-the-end) is the exception.
 3. **A neighbouring ayah explains the audio better** — the previous ayah was repeated, or the next one was started early → hold on the expected ayah, `correcting`. Checked before the "nothing matched" case, because a learner reciting the wrong ayah matches nothing of the expected one.
 4. **Nothing of the expected ayah matched** and no neighbour explains it → hold, `uncertain`.
 5. **More unexpected words than the ayah has** → treat as noise, hold, `uncertain`.
@@ -49,6 +51,10 @@ Advancement is always by one ayah, never more, whatever the transcript contains 
 ### Resuming mid-ayah
 
 When every match sits at or after `expectedWordIndex`, the attempt is read as a continuation and only that part of the ayah is judged. That keeps a learner who stops halfway and then recites the rest from being scored against words they already completed.
+
+### Finishing from the end
+
+A learner held within two words of the end can finish by reciting only what is left, even one word: after `الحمد لله رب`, either `العالمين` or `رب العالمين` completes 1:2. The attempt must be exactly the end of the ayah: unbroken, starting at the held word or up to two words before it, ending on the matched final word, with nothing else heard except those words repeated. Any other attempt that leaves out the opening keeps the learner's place instead of sending them back to word 1.
 
 ## Wire-up
 

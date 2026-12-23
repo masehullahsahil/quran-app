@@ -14,6 +14,10 @@
  * exactly one spelling, as before. So a letter that is recited stays required:
  * `كِتَـٰب` is not `كتب`, and `مَـٰلِكِ` is not `ملك`.
  *
+ * **One rule is latitude, not equivalence.** The silent alif after a plural waw
+ * (`يَكُونُوا۟`) may be missing from the transcript, though standard spelling
+ * requires it (`يكونوا`). See `standardSpellingDropsSilentLetter`.
+ *
  * Text only. Short vowels are not compared (they never were), so a vowel-only
  * mistake is invisible here; nothing in this file is a statement about
  * pronunciation or tajweed.
@@ -30,8 +34,9 @@ const SMALL_WAW = "\u06E5";
 const SMALL_YEH = "\u06E6";
 const SMALL_HIGH_YEH = "\u06E7";
 const SMALL_HIGH_NOON = "\u06E8";
-/** Sukun, in both the ordinary and the Uthmani form. */
 const SUKUN = "\u0652";
+/** How some Uthmani encodings write sukun; read as the ordinary one. */
+const UTHMANI_SUKUN = "\u06E1";
 /** A softened second hamza, as in ءَا۬عْجَمِىٌّ: not the long alif of آ. */
 const SOFT_HAMZA = "\u06EC";
 const TATWEEL = "\u0640";
@@ -49,13 +54,18 @@ function clustersOf(token: string): Cluster[] {
     const last = clusters.at(-1);
     if (LETTER.test(char)) clusters.push({ letter: char, marks: "" });
     else if (char === TATWEEL) clusters.push({ letter: "", marks: "" });
-    else if (MARK.test(char) && last) last.marks += char;
+    else if (MARK.test(char) && last) {
+      // Those encodings also write the silent-letter circle as a sukun. An alif
+      // never carries a real one.
+      if (char === SUKUN && last.letter === "ا") last.marks += SILENT;
+      else last.marks += char === UTHMANI_SUKUN ? SUKUN : char;
+    }
   }
   // A tatweel is a letter of its own only when it carries a seatless hamza
   // (`يَسْـَٔلُ`). Otherwise its marks belong to the letter before it.
   return clusters.reduce<Cluster[]>((merged, cluster) => {
     const previous = merged.at(-1);
-    if (cluster.letter || cluster.marks.includes(HAMZA_ABOVE) || !previous) merged.push(cluster);
+    if (cluster.letter || has(cluster, HAMZA_ABOVE) || has(cluster, HAMZA_BELOW) || !previous) merged.push(cluster);
     else previous.marks += cluster.marks;
     return merged;
   }, []);
@@ -123,7 +133,7 @@ function hamzaSpellings(clusters: Cluster[], at: number): string[] {
   }
 
   // The interrogative hamza before another one: أَءِذَا is written أإذا or أئذا.
-  const afterQuestion = at === 1 && previous.letter === "أ" ? ["ا"] : [];
+  const afterQuestion = at === 1 && previous.letter === "أ" && previousVowel === "a" ? ["ا"] : [];
   if (vowel === "i" || previousVowel === "i" || previousIsYeh) return ["ئ", ...afterQuestion];
   if (vowel === "u" || (previousVowel === "u" && !previousIsAlif)) {
     // Before a waw all three seats are in use: مسؤول / مسئول / رءوف.
@@ -140,6 +150,13 @@ function hamzaSpellings(clusters: Cluster[], at: number): string[] {
  * (ادعوا, not ادعو, which is "I call"), and so is the waw of أولي (without it,
  * إلي). Only a verb ending in waw (يَتْلُوا۟ يتلو) and أُو۟لُوا۟ أولو lose
  * the alif after a waw.
+ *
+ * **Deliberate latitude, not equivalence.** By its marks alone يَتْلُوا۟ (one
+ * reciter, standard يتلو) looks the same as a plural such as يَكُونُوا۟, whose
+ * standard spelling keeps the alif: يكونوا. Both are accepted without it. That
+ * alif (alif al-fariqa) is never recited, so يكونو and يكونوا sound identical,
+ * and a missing one is the recogniser's spelling, not the learner's mistake.
+ * `scripts/whole-quran-spelling.ts` exempts exactly this rule by name.
  */
 function standardSpellingDropsSilentLetter(clusters: Cluster[], at: number): boolean {
   const { letter } = clusters[at];
@@ -147,7 +164,7 @@ function standardSpellingDropsSilentLetter(clusters: Cluster[], at: number): boo
   const next = clusters[at + 1];
   if (/[يى]/.test(letter)) return next !== undefined && next.letter !== "ه";
   if (letter !== "ا") return false;
-  if (next || previous?.letter !== "و" || has(previous, DAGGER_ALIF)) return true;
+  if (next || previous?.letter !== "و") return true;
 
   // A waw with a fatha is part of the verb (لِّيَرْبُوَا۟ ليربو); a plural waw never
   // carries one.
@@ -178,15 +195,21 @@ function clusterSpellings(clusters: Cluster[], at: number): string[] {
     return beforeAlif ? seats.map((seat) => (seat === "ا" ? "" : seat)) : seats;
   }
 
+  // The alif beside a long alif (ٱلرِّبَوٰا۟ الربا) or a final hamza on waw (نَبَؤُا۟
+  // نبأ) is never written as well as it.
+  if (letter === "ا" && has(cluster, SILENT) && !next && previous &&
+    (previous.letter === "ؤ" || (previous.letter === "و" && has(previous, DAGGER_ALIF)))) return [""];
   if (has(cluster, SILENT) && standardSpellingDropsSilentLetter(clusters, at)) return [foldLetter(letter), ""];
 
   // و or ى that only carries a long alif: ٱلصَّلَوٰة is الصلاة, عَلَىٰ is على.
   if (dagger && !vowel && letter === "و") return ["ا"];
   if (dagger && !vowel && letter === "ى") return next ? ["ا"] : ["ي"];
 
-  // A final hamza the Uthmani script seats on waw: جَزَٰٓؤُا۟ جزاء, نَبَؤُا۟ نبأ.
+  // A final hamza the Uthmani script seats on waw: جَزَٰٓؤُا۟ جزاء, نَبَؤُا۟ نبأ,
+  // ٱمْرُؤٌا۟ امرؤ.
   if (letter === "ؤ" && next?.letter === "ا" && has(next, SILENT) && at === clusters.length - 2) {
-    return ["ؤ", vowelOf(previous) === "a" && !has(previous, DAGGER_ALIF) ? "ا" : "ء"];
+    if (has(previous, DAGGER_ALIF)) return ["ء"];
+    return [vowelOf(previous) === "a" ? "ا" : vowelOf(previous) === "u" ? "ؤ" : "ء"];
   }
 
   // One written lam for two: ٱلَّيْل is الليل. The relative pronouns الذي/الذين
@@ -194,7 +217,9 @@ function clusterSpellings(clusters: Cluster[], at: number): string[] {
   let spellings = [foldLetter(letter)];
   if (letter === "ل" && previous?.letter === "ٱ" && has(cluster, SHADDA)) {
     const relative = !dagger && next !== undefined && /[ذت]/.test(next.letter) && vowelOf(next) === "i";
-    if (!relative) spellings = ["ل", "لل"];
+    // ٱلَّـٰتِى is اللاتي: with a single lam, والاتي is another word ("and the coming").
+    if (dagger) spellings = ["لل"];
+    else if (!relative) spellings = ["ل", "لل"];
   }
 
   if (dagger) {
@@ -230,6 +255,16 @@ export function detachedParticleOf(uthmaniWord: string): string | null {
   const isVocative = particle.letter === "ي";
   const isAttention = particle.letter === "ه" && /[أؤ]/.test(clusters[at + 1]?.letter ?? "");
   return isVocative || isAttention ? `${at ? "و" : ""}${particle.letter}ا` : null;
+}
+
+/**
+ * Whether dropping the marks, without respelling, leaves a different word:
+ * وَٱلَّـٰتِى would become والاتي. Such a word is only ever its standard spellings.
+ */
+export function needsBothLams(uthmaniWord: string): boolean {
+  const clusters = clustersOf(uthmaniWord);
+  return clusters.some((cluster, at) =>
+    cluster.letter === "ل" && clusters[at - 1]?.letter === "ٱ" && has(cluster, SHADDA) && has(cluster, DAGGER_ALIF));
 }
 
 /**

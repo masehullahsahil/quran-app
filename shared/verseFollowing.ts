@@ -144,6 +144,11 @@ const PARTIAL_COVERAGE = 0.4;
 const NEIGHBOUR_COVERAGE = 0.6;
 /** Matched words needed before a next-ayah alignment counts as "started early". */
 const NEIGHBOUR_MIN_MATCHES = 2;
+/**
+ * A learner held within this many words of the end may finish the ayah from
+ * there, starting up to this many words before the word they were held on.
+ */
+const ENDING_REACH = 2;
 
 export function createVerseFollowingPosition(surah: number, ayah: number): VerseFollowingPosition {
   return {
@@ -191,6 +196,42 @@ function heardWordCount(alignment: TranscriptAlignment): number {
   return alignment.expectedWords.filter((word) => word.heard !== null).length + alignment.extraWords.length;
 }
 
+/**
+ * The letters of a word as the aligner sees them, so a word is recognised at its
+ * other places in the ayah despite pause marks or short vowels. A long alif
+ * counts as a letter: مَلِك is not مَـٰلِك.
+ */
+const lettersOf = (word: string) => word
+  .normalize("NFKC")
+  .replace(/[^\u0621-\u063A\u0641-\u064A\u0670\u0671]/g, "")
+  .replace(/ى\u0670?/g, "ي")
+  .replace(/[أإآٱ]/g, "ا");
+
+/**
+ * Whether the attempt is exactly the rest of the ayah: an unbroken run ending on
+ * the final word, starting no later than the word the learner was held on.
+ *
+ * Compared by word rather than by index, because the aligner credits a word that
+ * occurs twice (عليهم in 1:7) to the first place it fits. Anything else heard rules it
+ * out, except the same words said again.
+ */
+function recitesTheEnding(alignment: TranscriptAlignment, total: number, resumeAt: number): boolean {
+  const matched = alignment.expectedWords.filter((word) => word.status === "matched");
+  const start = total - matched.length + 1;
+  if (!matched.length || start > resumeAt || start < Math.max(1, resumeAt - ENDING_REACH)) return false;
+
+  const ending = alignment.expectedWords.slice(-matched.length);
+  const endsWithTheSameWords = matched.every((word, at) => {
+    const wanted = lettersOf(ending[at].expected);
+    return word === ending[at] || lettersOf(word.expected) === wanted || lettersOf(word.heard ?? "") === wanted;
+  });
+  if (!endsWithTheSameWords) return false;
+
+  const recited = new Set(matched.map((word) => word.heard));
+  return [...alignment.expectedWords, ...alignment.extraWords]
+    .every((word) => word.heard === null || recited.has(word.heard));
+}
+
 /** Share of a neighbouring ayah that the same transcript accounts for. */
 function neighbourCoverage(alignment: TranscriptAlignment | null | undefined): number {
   if (!alignment) return 0;
@@ -230,6 +271,8 @@ function stay(
  * The rules, in the order they are applied:
  *  1. No usable transcript at all — hold the position, report `uncertain`.
  *  2. Too few heard words to act on — hold the position.
+ *     Exception to 2 and 5: a learner already held near the end may finish by
+ *     reciting just the rest of the ayah, even if that is one word.
  *  3. A neighbouring ayah explains the audio better than this one (the previous
  *     ayah was repeated, or the next one was started early) — hold the position
  *     and ask for a retry of the expected ayah. Checked before the "nothing
@@ -284,13 +327,18 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
   const gapWord = alignment.expectedWords.find(
     (word) => word.wordIndex === firstGap && (word.status === "missing" || word.status === "review"),
   );
-  const correctionFocus: VerseCorrectionFocus | null = gapWord?.wordIndex
+  // Close to the end, an attempt that leaves out the opening is another try at
+  // the ending, not a loss of the words already recited. Keep the place.
+  const nearEnd = resumeAt > 1 && total - resumeAt <= ENDING_REACH;
+  const keepsPlace = nearEnd && firstGap === 1;
+  const correctionFocus: VerseCorrectionFocus | null = gapWord?.wordIndex && !keepsPlace
     ? { wordIndex: gapWord.wordIndex, expectedArabic: gapWord.expected, kind: gapWord.status as "missing" | "review" }
     : null;
-  const nextExpectedWord = Math.min(firstGap, total);
+  const nextExpectedWord = keepsPlace ? resumeAt : Math.min(firstGap, total);
+  const finishesFromHere = nearEnd && recitesTheEnding(alignment, total, resumeAt);
 
   // 2. Nothing worth acting on: silence, or a syllable or two of noise.
-  if (heard < Math.min(2, total)) {
+  if (heard < Math.min(2, total) && !finishesFromHere) {
     return stay(position, {
       state: "uncertain",
       evidence: heard === 0 ? "none" : "weak",
@@ -300,14 +348,15 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
   }
 
   const passedTheGap = firstGap <= total && lastMatched > firstGap;
-  const sufficient =
+  const sufficient = finishesFromHere || (
     coverage >= ADVANCE_COVERAGE &&
     maxGapRun <= MAX_GAP_RUN &&
     !passedTheGap &&
     // The ayah's own last word must have been heard. Stopping one word short, or
     // ending on a different word, is not a finished ayah.
     lastMatched === total &&
-    matched.length >= Math.min(2, total);
+    matched.length >= Math.min(2, total)
+  );
 
   // 3. The same audio fits a neighbouring ayah better than the expected one.
   if (!sufficient) {
@@ -388,7 +437,7 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
       state: "uncertain",
       evidence: "weak",
       reason: "too_little_evidence",
-      expectedWordIndex: 1,
+      expectedWordIndex: nextExpectedWord,
       totalAyahs,
     });
   }

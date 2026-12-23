@@ -33,6 +33,18 @@ describe("Uthmani and standard spellings of the same word", () => {
     ["جَزَٰٓؤُا۟", "جزاء"],
     ["يَـٰٓأَيُّهَا", "يا أيها"],
     ["وَيَـٰقَوْمِ", "ويا قوم"],
+    ["وَيَـٰقَوْمِ", "وياقوم"],
+    ["هَـٰٓأَنتُمْ", "ها أنتم"],
+    ["ٱلَّـٰتِى", "اللاتي"],
+    ["وَٱلَّـٰتِى", "واللاتي"],
+    ["ٱلرِّبَوٰا۟", "الربا"],
+    ["نَبَؤُا۟", "نبأ"],
+    ["ٱمْرُؤٌا۟", "امرؤ"],
+    // The same marks in the encoding that writes the silent circle as a sukun.
+    ["ءَامَنُوا\u0652", "آمنوا"],
+    ["يَتْلُوا\u0652", "يتلو"],
+    // A seatless hamza below its tatweel is a letter, like one above it.
+    ["شَيْـ\u0655\u064Bا", "شيئا"],
   ])("%s is %s", (uthmani, standard) => {
     expect(isSameArabicWord(uthmani, standard)).toBe(true);
   });
@@ -55,6 +67,16 @@ describe("Uthmani and standard spellings of the same word", () => {
     // The singular relative is not the dual, and the plural is not the singular.
     ["ٱلَّذِينَ", "اللذين"],
     ["ٱلَّـٰتِى", "التي"],
+    // One lam makes it "and the coming".
+    ["وَٱلَّـٰتِى", "والاتي"],
+    ["ٱلَّـٰتِى", "الاتي"],
+    ["ٱللَّهِ", "اله"],
+    // A final hamza is written once: not with the silent alif as well.
+    ["جَزَٰٓؤُا۟", "جزاءا"],
+    ["نَبَؤُا۟", "نباا"],
+    ["ٱلرِّبَوٰا۟", "الرباا"],
+    // Only a question hamza, which has a fatha, lets the next one be an alif.
+    ["أُءُلْقِىَ", "أألقي"],
     // Letters marked silent that standard spelling keeps, because the word
     // without them is another word.
     ["أُو۟لِى", "إلي"],
@@ -69,6 +91,19 @@ describe("Uthmani and standard spellings of the same word", () => {
     ["يَـٰٓأَيُّهَا", "ما أيها"],
   ])("%s is not %s", (uthmani, other) => {
     expect(isSameArabicWord(uthmani, other)).toBe(false);
+  });
+
+  it("still equals itself when both are in the Uthmani script", () => {
+    expect(isSameArabicWord("وَٱلَّـٰتِى", "وَٱلَّـٰتِى")).toBe(true);
+  });
+
+  // Latitude, not equivalence: standard spelling is يكونوا. The alif is never
+  // recited, so its absence says nothing about the learner.
+  it("tolerates a missing silent alif after a plural waw, and nothing more", () => {
+    expect(isSameArabicWord("يَكُونُوا۟", "يكونوا")).toBe(true);
+    expect(isSameArabicWord("يَكُونُوا۟", "يكونو")).toBe(true);
+    expect(isSameArabicWord("يَكُونُوا۟", "يكون")).toBe(false);
+    expect(isSameArabicWord("ٱدْعُوا۟", "ادعو")).toBe(false);
   });
 
   it("does not see a mistake in a short vowel alone (unchanged textual limit)", () => {

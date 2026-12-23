@@ -11,6 +11,7 @@
  *
  * It then checks the opposite danger: omitted and wrong words must still be
  * caught, and no spelling rule may make one Quran word pass for another.
+ * Every spelling a rule accepts that the standard text never uses is listed.
  * Exits non-zero when any limit in `LIMITS` is broken.
  *
  * No Quran dataset is committed. Without file arguments, two pinned npm
@@ -33,8 +34,33 @@ import { createVerseFollowingPosition, followRecitation } from "../shared/verseF
 type Ayah = { surah: number; ayah: number; uthmani: string; standard: string };
 
 const TOTAL_AYAHS = 6236;
-/** Accepted and false corrections are the measured results: they may only improve. */
-const LIMITS = { minAccepted: 6129, maxFalseCorrections: 100, maxNewCollisions: 0 };
+/**
+ * The measured results for the pinned sources. `min`/`max` may only improve.
+ * The rest are exact: a smaller number means the check covers less than it did,
+ * a larger one that the judge accepts more. Either way, look before updating.
+ */
+const LIMITS = {
+  minAccepted: 6129,
+  maxFalseCorrections: 100,
+  maxNewCollisions: 0,
+  minDistinctWords: 18976,
+  maxSkippedAyahs: 5,
+  markOnlyCollisions: 31,
+  silentAlifLatitude: 406,
+  unattestedSpellings: 194,
+  finalWordTrials: 6208,
+  middleWordTrials: 6032,
+  endingTrials: 6208,
+  skippedEndingTrials: 6031,
+};
+/**
+ * The same word, which the Quran itself writes both ways (أَءِذَا / أَئِذَا and
+ * أَءِنَّا / أَئِنَّا). Reviewed by hand, and exempt for these pairs only.
+ */
+const SAME_WORD: ReadonlyArray<readonly [string, string]> = [
+  ["أَءِذَا", "ائذا"],
+  ["أَءِنَّا", "ائنا"],
+];
 
 const SOURCES = {
   uthmani: {
@@ -91,11 +117,11 @@ function main(quran: Ayah[]) {
   for (const row of quran) surahLength.set(row.surah, row.ayah);
 
   /** One attempt, judged exactly as the server judges it: neighbours included. */
-  const judge = (index: number, transcript: string): Outcome => {
+  const judge = (index: number, transcript: string, expectedWordIndex = 1): Outcome => {
     const { surah, ayah, uthmani } = quran[index];
     const totalAyahs = surahLength.get(surah)!;
     const result = followRecitation({
-      position: createVerseFollowingPosition(surah, ayah),
+      position: { ...createVerseFollowingPosition(surah, ayah), expectedWordIndex },
       totalAyahs,
       alignment: assessRecitationTranscript(uthmani, transcript),
       previousAyahAlignment: ayah > 1 ? assessRecitationTranscript(quran[index - 1].uthmani, transcript) : null,
@@ -112,6 +138,10 @@ function main(quran: Ayah[]) {
   const finalWrong = tally();
   const middleMissing = tally();
   const middleWrong = tally();
+  const endingAlone = tally();
+  const endingFromBefore = tally();
+  const endingWrong = tally();
+  const endingSkipped = tally();
   let falseLiveInterruptions = 0;
 
   quran.forEach((row, index) => {
@@ -134,6 +164,14 @@ function main(quran: Ayah[]) {
     count(finalMissing, judge(index, words.slice(0, -1).join(" ")));
     const wrongFinal = other.find((word) => differs(word, words.at(-1)!));
     if (wrongFinal) count(finalWrong, judge(index, [...words.slice(0, -1), wrongFinal].join(" ")));
+    // The learner is now held on the final word and tries again from there.
+    const held = words.length;
+    count(endingAlone, judge(index, words.at(-1)!, held));
+    count(endingFromBefore, judge(index, words.slice(-2).join(" "), held));
+    if (wrongFinal) count(endingWrong, judge(index, [words.at(-2)!, wrongFinal].join(" "), held));
+    if (words.length > 2 && differs(words.at(-3)!, words.at(-2)!)) {
+      count(endingSkipped, judge(index, [words.at(-3)!, words.at(-1)!].join(" "), held));
+    }
     if (words.length < 3) return;
     const middle = Math.floor(words.length / 2);
     count(middleMissing, judge(index, words.filter((_, at) => at !== middle).join(" ")));
@@ -149,6 +187,7 @@ function main(quran: Ayah[]) {
   const vocabulary = new Set<string>();
   const pairs = new Set<string>();
   const written = new Map<string, Set<string>>();
+  const skipped: string[] = [];
   for (const row of quran) {
     const heard = tokenizeArabic(row.standard).map(normaliseArabicToken);
     heard.forEach((word, at) => {
@@ -159,12 +198,15 @@ function main(quran: Ayah[]) {
     let at = 0;
     const placed: Array<[string, string]> = [];
     for (const word of expected) {
-      const split = heard.length - at > expected.length - placed.length && /^[وا]?يا$/.test(heard[at]) &&
+      const split = heard.length - at > expected.length - placed.length && /^([وا]?يا|و?ها)$/.test(heard[at]) &&
         normaliseArabicToken(word) !== heard[at];
       placed.push([word, split ? `${heard[at]} ${heard[at + 1]}` : heard[at]]);
       at += split ? 2 : 1;
     }
-    if (at !== heard.length) continue;
+    if (at !== heard.length) {
+      skipped.push(`${row.surah}:${row.ayah}`);
+      continue;
+    }
     for (const [word, spelling] of placed) written.set(word, (written.get(word) ?? new Set()).add(spelling));
   }
   const pairsByJoin = new Map<string, string[]>();
@@ -172,9 +214,16 @@ function main(quran: Ayah[]) {
     const joined = pair.replace(" ", "");
     pairsByJoin.set(joined, [...(pairsByJoin.get(joined) ?? []), pair]);
   }
-  // The same word, which the Quran itself writes both ways: أَءِذَا / أَئِذَا and
-  // أَءِنَّا / أَئِنَّا. Reviewed by hand; anything else is a failure.
-  const sameWord = new Set(["ائذا", "ائنا"]);
+  const sameWord = (word: string, spelling: string) =>
+    SAME_WORD.some((pair) => pair[0].normalize() === word.normalize() && pair[1] === spelling);
+  // Deliberate latitude: the silent alif after a word-final waw may be missing
+  // (يَكُونُوا۟ heard as يكونو), because it is never recited. Recognised here from
+  // the letters alone, so another rule cannot hide behind this exemption.
+  const silentAlifLatitude = (word: string, spelling: string, spellings: Set<string>) =>
+    /و[^\u0621-\u064A]*ا\u06DF[^\u0621-\u064A]*$/.test(word) && spelling.endsWith("و") && spellings.has(`${spelling}ا`);
+  let latitude = 0;
+  let unattested = 0;
+  const unattestedByWord: string[] = [];
   let alreadyAccepted = 0;
   const collisions: string[] = [];
   const joins: string[] = [];
@@ -182,8 +231,14 @@ function main(quran: Ayah[]) {
     const own = normaliseArabicToken(word);
     const particle = detachedParticleOf(word);
     if (vocabulary.has(own) && !spellings.has(own)) alreadyAccepted += 1;
+    const unused = standardSpellingsOf(word).filter((spelling) =>
+      spelling !== own && !vocabulary.has(spelling) && !(particle && pairsByJoin.has(spelling)));
+    const unexplained = unused.filter((spelling) => !silentAlifLatitude(word, spelling, spellings));
+    latitude += unused.length - unexplained.length;
+    unattested += unexplained.length;
+    if (unexplained.length) unattestedByWord.push(`${word}: ${unexplained.join("، ")}`);
     for (const spelling of Array.from(new Set([own, ...standardSpellingsOf(word)]))) {
-      if (spelling !== own && vocabulary.has(spelling) && !spellings.has(spelling) && !sameWord.has(spelling)) {
+      if (spelling !== own && vocabulary.has(spelling) && !spellings.has(spelling) && !sameWord(word, spelling)) {
         collisions.push(`${word} accepts ${spelling} (written ${Array.from(spellings).join("، ")})`);
       }
       for (const pair of pairsByJoin.get(spelling) ?? []) {
@@ -200,20 +255,40 @@ function main(quran: Ayah[]) {
   console.log(line("Final word wrong", finalWrong));
   console.log(line("Middle word missing", middleMissing));
   console.log(line("Middle word wrong", middleWrong));
+  console.log("Held on the final word, then:");
+  console.log(line("  final word alone", endingAlone));
+  console.log(line("  last two words", endingFromBefore));
+  console.log(line("  last two, final wrong", endingWrong));
+  console.log(line("  skipping the word before it", endingSkipped));
   console.log(`False live interruptions on perfect recitation: ${falseLiveInterruptions}`);
   console.log(`\nDistinct Uthmani words compared: ${written.size}, against ${vocabulary.size} standard spellings`);
+  console.log(`Ayahs whose words could not be paired by position: ${skipped.length} (${skipped.join(", ")})`);
   console.log(`Collisions from ignoring marks, unchanged by this check: ${alreadyAccepted}`);
   console.log(`New single-word collisions: ${collisions.length}`);
   collisions.forEach((entry) => console.log(`  ${entry}`));
   console.log(`New two-word collisions: ${joins.length}`);
   joins.forEach((entry) => console.log(`  ${entry}`));
+  console.log(`Accepted without the silent final alif (deliberate latitude): ${latitude}`);
+  console.log(`Other accepted spellings the standard text never uses: ${unattested}`);
+  unattestedByWord.forEach((entry) => console.log(`  ${entry}`));
 
   const failures = [
     perfect.accepted < LIMITS.minAccepted && "too few perfect recitations accepted",
     perfect.corrected > LIMITS.maxFalseCorrections && "too many false corrections",
     falseLiveInterruptions > 0 && "a perfect recitation was interrupted",
-    [finalMissing, finalWrong, middleMissing, middleWrong].some((t) => t.accepted > 0) && "a planted mistake was accepted",
+    [finalMissing, finalWrong, middleMissing, middleWrong, endingWrong, endingSkipped].some((t) => t.accepted > 0) && "a planted mistake was accepted",
     collisions.length + joins.length > LIMITS.maxNewCollisions && "a spelling rule accepts a different Quran word",
+    [endingAlone, endingFromBefore].some((t) => t.accepted !== t.total) && "a learner held on the final word could not finish",
+    written.size < LIMITS.minDistinctWords && "fewer distinct words were compared",
+    skipped.length > LIMITS.maxSkippedAyahs && "more ayahs were skipped",
+    alreadyAccepted !== LIMITS.markOnlyCollisions && "the collisions from ignoring marks changed",
+    latitude !== LIMITS.silentAlifLatitude && "the silent-alif latitude changed",
+    unattested !== LIMITS.unattestedSpellings && "the rules accept a different set of unattested spellings",
+    (perfect.total !== TOTAL_AYAHS ||
+      [finalMissing, finalWrong].some((t) => t.total !== LIMITS.finalWordTrials) ||
+      [middleMissing, middleWrong].some((t) => t.total !== LIMITS.middleWordTrials) ||
+      [endingAlone, endingFromBefore, endingWrong].some((t) => t.total !== LIMITS.endingTrials) ||
+      endingSkipped.total !== LIMITS.skippedEndingTrials) && "a different number of attempts was tried",
   ].filter(Boolean);
   if (failures.length) {
     console.error(`\nFAILED: ${failures.join("; ")}`);

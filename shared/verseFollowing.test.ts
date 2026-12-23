@@ -442,3 +442,55 @@ describe("followRecitation — the final word is required", () => {
     });
   });
 });
+
+describe("followRecitation — finishing from the held final word", () => {
+  const held = (ayah: number, transcript: string) => toVerseFollowingPosition(follow(at(ayah), transcript));
+  const heldAt4 = () => held(2, "الحمد لله رب");
+  const heldAt9 = () => held(7, "صراط الذين أنعمت عليهم غير المغضوب عليهم ولا");
+
+  it("is held on the final word first", () => {
+    expect(heldAt4().expectedWordIndex).toBe(4);
+    expect(heldAt9().expectedWordIndex).toBe(9);
+  });
+
+  it.each(["العالمين", "رب العالمين", "لله رب العالمين", "العالمين العالمين", "رب العالمين رب العالمين"])(
+    "completes 1:2 with %s", (transcript) => {
+      expect(follow(heldAt4(), transcript)).toMatchObject({
+        reason: "ayah_completed", currentAyah: 3, expectedWordIndex: 1, lastCompletedAyah: 2,
+      });
+    });
+
+  // عليهم also occurs earlier in 1:7, where the aligner credits it.
+  it.each(["الضالين", "ولا الضالين", "عليهم ولا الضالين"])("completes 1:7 with %s", (transcript) => {
+    expect(follow(heldAt9(), transcript)).toMatchObject({ reason: "surah_completed", lastCompletedAyah: 7 });
+  });
+
+  it.each([
+    ["the wrong final word", 2, "رب الناس"],
+    ["only a wrong word", 2, "الناس"],
+    ["the word before again", 2, "رب"],
+    ["a skipped word before the final one", 2, "لله العالمين"],
+    ["another word before the final one", 2, "الناس العالمين"],
+    ["the previous ayah", 2, "بسم الله الرحمن الرحيم"],
+    ["a skip inside the ending", 7, "عليهم الضالين"],
+    ["the ending without its final word", 7, "عليهم ولا"],
+  ])("holds the place after %s", (_name, ayah, transcript) => {
+    const position = ayah === 2 ? heldAt4() : heldAt9();
+    expect(follow(position, transcript)).toMatchObject({
+      currentAyah: ayah, shouldAdvance: false, lastCompletedAyah: null, expectedWordIndex: position.expectedWordIndex,
+    });
+  });
+
+  it("does not let the final word finish an ayah that was not reached", () => {
+    expect(follow(at(2), "العالمين").shouldAdvance).toBe(false);
+    expect(follow(at(2), "رب العالمين").shouldAdvance).toBe(false);
+    expect(follow(at(7, { expectedWordIndex: 5 }), "الضالين").lastCompletedAyah).toBeNull();
+    expect(follow(at(7, { expectedWordIndex: 8 }), "الضالين").lastCompletedAyah).toBeNull();
+  });
+
+  it("still catches a mid-ayah omission in a full repeat from the held word", () => {
+    expect(follow(heldAt9(), "صراط الذين عليهم غير المغضوب عليهم ولا الضالين")).toMatchObject({
+      reason: "mistake_to_correct", correctionFocus: { wordIndex: 3, kind: "missing" },
+    });
+  });
+});

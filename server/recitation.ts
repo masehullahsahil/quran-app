@@ -1,5 +1,5 @@
 import type { CoachTextRef } from "./coachLocale";
-import { detachedParticleOf, standardSpellingsOf } from "./uthmaniSpelling";
+import { detachedParticleOf, needsBothLams, standardSpellingsOf } from "./uthmaniSpelling";
 
 export type WordStatus = "matched" | "review" | "missing" | "extra";
 
@@ -69,10 +69,35 @@ export function tokenizeArabic(text: string): string[] {
     .filter((word) => Boolean(word) && Boolean(normaliseArabicToken(word)));
 }
 
-/** Every folded spelling that counts as this word. The word's own comes first. */
-function acceptedSpellings(word: string): Set<string> {
+/** An expected word prepared for comparison. */
+type SpelledWord = {
+  /** Every folded spelling that counts as this word. */
+  spellings: Set<string>;
+  /** Its own letters, when they count only if heard in the Uthmani script too. */
+  uthmaniOnly: string | null;
+  particle: string | null;
+};
+type HeardWord = { folded: string; uthmani: boolean };
+
+function spelledWord(word: string): SpelledWord {
   const own = normaliseArabicToken(word);
-  return new Set(own ? [own, ...standardSpellingsOf(word)] : []);
+  const uthmaniOnly = needsBothLams(word) ? own : null;
+  return {
+    spellings: new Set(own ? [...(uthmaniOnly ? [] : [own]), ...standardSpellingsOf(word)] : []),
+    uthmaniOnly,
+    particle: detachedParticleOf(word),
+  };
+}
+
+const heardWord = (word: string): HeardWord => ({ folded: normaliseArabicToken(word), uthmani: word.includes("\u0670") });
+
+function matchesWord(expected: SpelledWord, heard: HeardWord): boolean {
+  return expected.spellings.has(heard.folded) || (heard.uthmani && heard.folded === expected.uthmaniOnly);
+}
+
+/** One expected word heard as its detached particle and the rest: يا أيها. */
+function matchesJoined(expected: SpelledWord, first: HeardWord, second: HeardWord): boolean {
+  return expected.particle === first.folded && expected.spellings.has(first.folded + second.folded);
 }
 
 /**
@@ -82,10 +107,10 @@ function acceptedSpellings(word: string): Set<string> {
  * this can see.
  */
 export function isSameArabicWord(expected: string, heard: string): boolean {
-  const spellings = acceptedSpellings(expected);
-  const [first, second, ...rest] = tokenizeArabic(heard).map(normaliseArabicToken);
+  const word = spelledWord(expected);
+  const [first, second, ...rest] = tokenizeArabic(heard).map(heardWord);
   if (!first || rest.length) return false;
-  return second ? detachedParticleOf(expected) === first && spellings.has(first + second) : spellings.has(first);
+  return second ? matchesJoined(word, first, second) : matchesWord(word, first);
 }
 
 type AlignmentCost = {
@@ -107,9 +132,8 @@ function isBetterAlignment(candidate: AlignmentCost, current: AlignmentCost): bo
 export function assessRecitationTranscript(expectedArabic: string, transcript: string): RecitationAssessment {
   const expectedWords = tokenizeArabic(expectedArabic);
   const heardWords = tokenizeArabic(transcript);
-  const accepted = expectedWords.map(acceptedSpellings);
-  const particles = expectedWords.map(detachedParticleOf);
-  const heardSpellings = heardWords.map(normaliseArabicToken);
+  const spelled = expectedWords.map(spelledWord);
+  const heardSpelled = heardWords.map(heardWord);
   const assessment: WordAssessment[] = [];
   const extras: WordAssessment[] = [];
 
@@ -130,7 +154,7 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
       const candidates: Array<{ step: AlignmentStep; cost: AlignmentCost }> = [];
 
       if (expectedIndex < expectedWords.length && heardIndex < heardWords.length) {
-        const exact = accepted[expectedIndex].has(heardSpellings[heardIndex]);
+        const exact = matchesWord(spelled[expectedIndex], heardSpelled[heardIndex]);
         const next = costs[expectedIndex + 1][heardIndex + 1];
         candidates.push({
           step: exact ? "matched" : "review",
@@ -141,8 +165,7 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
       if (
         expectedIndex < expectedWords.length &&
         heardIndex + 1 < heardWords.length &&
-        particles[expectedIndex] === heardSpellings[heardIndex] &&
-        accepted[expectedIndex].has(heardSpellings[heardIndex] + heardSpellings[heardIndex + 1])
+        matchesJoined(spelled[expectedIndex], heardSpelled[heardIndex], heardSpelled[heardIndex + 1])
       ) {
         const next = costs[expectedIndex + 1][heardIndex + 2];
         candidates.push({ step: "joined", cost: { edits: next.edits, matches: next.matches + 1 } });
