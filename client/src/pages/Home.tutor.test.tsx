@@ -71,7 +71,10 @@ const mutationMocks = vi.hoisted(() => ({
   recitationIngest: vi.fn(),
   tutorStart: vi.fn(),
   tutorTurn: vi.fn(),
+  recordMemorizationAttempt: vi.fn(),
 }));
+/** Who is signed in. Null, as in every test that does not say otherwise. */
+const auth = vi.hoisted(() => ({ user: null as { id: number; name: string; role: string } | null }));
 
 /** The ayah audio the reciter serves, for the assertions below. */
 const AYAH_AUDIO_URL = "https://audio.example/001002.mp3";
@@ -120,7 +123,7 @@ vi.mock("@/lib/trpc", () => {
       // the page must still mount with them stubbed.
       useUtils: () => ({ auth: { me: { setData: vi.fn(), invalidate: vi.fn() } } }),
       quran: { index: { useQuery: ready(FAKE_INDEX) }, surah: { useQuery: ready(FAKE_SURAH) } },
-      auth: { me: { useQuery: empty }, logout: { useMutation: () => mutation() } },
+      auth: { me: { useQuery: () => ({ ...empty(), data: auth.user ?? undefined }) }, logout: { useMutation: () => mutation() } },
       recitation: {
         evaluate: { useMutation: () => mutation(mutationMocks.recitationEvaluate) },
         evaluateWithTutor: { useMutation: () => mutation(mutationMocks.recitationEvaluateWithTutor) },
@@ -133,7 +136,7 @@ vi.mock("@/lib/trpc", () => {
       learner: {
         syncProgress: { useMutation: () => mutation(vi.fn(), vi.fn()) },
         syncQaidaProgress: { useMutation: () => mutation(vi.fn(), vi.fn()) },
-        recordMemorizationAttempt: { useMutation: () => mutation(vi.fn(), vi.fn()) },
+        recordMemorizationAttempt: { useMutation: () => mutation(vi.fn(), mutationMocks.recordMemorizationAttempt) },
         getReviewQueue: { useQuery: empty },
       },
     },
@@ -999,5 +1002,137 @@ describe("accessibility", () => {
     await openStudy();
     await click(controls()[0]);
     expect(container.querySelector(".tutor-presence")?.textContent).toContain(en.strings["tutor.presenceListening"]);
+  });
+});
+
+/* ------------------------------------------- staff transcript diagnostics */
+
+describe("staff transcript diagnostics", () => {
+  const admin = { id: 1, name: "Staff", role: "admin" };
+  const diagnostics = () => container.querySelector(".transcript-diagnostics");
+  /** Distinct per attempt, so a leak anywhere is unmistakable. */
+  const heardText = (n: number) => `الحمد لله العالمين علامة${"ا".repeat(n)}ت`;
+  /** An attempt that stays on the ayah, so the lesson can be recorded again. */
+  const held = (n: number) => review({
+    transcript: heardText(n), corrections: [], correctionSession: null,
+    expectedWords: AYAH_WORDS.map((expected, index) => index === 0
+      ? { expected, heard: "الحمر", status: "review", wordIndex: 1 }
+      : { expected, heard: expected, status: "matched", wordIndex: index + 1 }),
+    extraWords: [{ expected: "", heard: "زائدة", status: "extra", wordIndex: null }],
+    verseFollowing: follow({ state: "uncertain", evidence: "weak", reason: "too_little_evidence", correctionFocus: null, expectedWordIndex: 1 }),
+  });
+
+  afterEach(() => {
+    auth.user = null;
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["the flag is unset", undefined, admin],
+    ["the flag is not exactly 1", "true", admin],
+    ["the learner is signed in but not an admin", "1", { ...admin, role: "user" }],
+    ["nobody is signed in", "1", null],
+  ])("is hidden when %s", async (_name, flag, user) => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", flag);
+    auth.user = user;
+    evaluatorWillReturn(() => held(1));
+    await mount();
+    await openLesson();
+    await recordThroughTutor();
+    expect(attempts).toEqual(["ayah"]);
+    expect(diagnostics()).toBeNull();
+    expect(text()).not.toContain(heardText(1));
+  });
+
+  it("shows an admin the transcript, every word's status, the reason and the mode", async () => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
+    auth.user = admin;
+    evaluatorWillReturn(() => held(1));
+    await mount();
+    await openLesson();
+    await recordThroughTutor();
+    const shown = diagnostics()!.textContent!;
+    expect(shown).toContain(heardText(1));
+    expect(shown).toContain("1:2 · ayah mode · too_little_evidence · weak evidence");
+    expect(shown).toContain(`1 review: ${AYAH_WORDS[0]} / heard الحمر`);
+    expect(shown).toContain(`4 matched: ${AYAH_WORDS[3]}`);
+    expect(shown).toContain("+ extra: — / heard زائدة");
+  });
+
+  it("names a one-word turn and its own verdict", async () => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
+    auth.user = admin;
+    const words = { expectedWords: [], extraWords: [] };
+    evaluatorWillReturn(() => review(words), () => review({
+      ...words, attemptScope: "word", recitationScoreScope: "none", corrections: [], transcript: heardText(2),
+      focusedWordResult: { recognition: "unknown", reason: "ambiguous_transcript" },
+      correctionSession: { surah: 1, ayah: AYAH_NUMBER, targetWordIndex: 3, targetArabic: TARGET, stage: "say-word", recognition: "unknown" },
+    }));
+    await mount();
+    await openLesson();
+    await recordThroughTutor();
+    await recordThroughTutor();
+    expect(attempts).toEqual(["ayah", "word"]);
+    const newest = diagnostics()!.querySelector("article")!.textContent!;
+    expect(newest).toContain("word mode");
+    expect(newest).toContain("word unknown: ambiguous_transcript");
+    expect(newest).toContain(heardText(2));
+  });
+
+  it("keeps the last five only, and forgets them on sign-out", async () => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
+    auth.user = admin;
+    let n = 0;
+    evaluatorWillReturn(() => held(++n));
+    await mount();
+    await openLesson();
+    for (let attempt = 0; attempt < 6; attempt += 1) await recordThroughTutor();
+    expect(n).toBe(6);
+    const rows = Array.from(diagnostics()!.querySelectorAll("article")).map((row) => row.textContent!);
+    expect(rows.map((row) => row.slice(0, 2))).toEqual(["#6", "#5", "#4", "#3", "#2"]);
+
+    auth.user = null;
+    await mount();
+    expect(diagnostics()).toBeNull();
+    auth.user = admin;
+    await mount();
+    expect(diagnostics()!.querySelectorAll("article")).toHaveLength(0);
+  });
+
+  it("never stores, logs or sends a transcript", async () => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
+    auth.user = admin;
+    const written: unknown[][] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { written.push([method, ...args]); });
+    }
+    // Every write is recorded, not only what is left at the end.
+    const recordingStore = () => {
+      const values = new Map<string, string>();
+      return {
+        get length() { return values.size; },
+        key: (index: number) => Array.from(values.keys())[index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => { written.push(["setItem", key, value]); values.set(key, value); },
+        removeItem: (key: string) => { values.delete(key); },
+        clear: () => values.clear(),
+      } as Storage;
+    };
+    vi.spyOn(window, "localStorage", "get").mockReturnValue(recordingStore());
+    vi.spyOn(window, "sessionStorage", "get").mockReturnValue(recordingStore());
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    evaluatorWillReturn(() => held(3));
+    await mount();
+    await openLesson();
+    await recordThroughTutor();
+    expect(diagnostics()!.textContent).toContain(heardText(3));
+
+    // The watch itself works: the page does save ordinary progress.
+    expect(written.some(([method]) => method === "setItem")).toBe(true);
+    const sent = Object.values(mutationMocks).flatMap((mock) => mock.mock.calls);
+    const everything = JSON.stringify([written, sent, fetchSpy.mock.calls, document.cookie]);
+    expect(everything).not.toContain(heardText(3));
+    expect(everything).not.toContain("زائدة");
   });
 });

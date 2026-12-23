@@ -595,6 +595,9 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .recitation-diagnostics div { min-width: 0; }
 .recitation-diagnostics dt { color: #7b827b; font-size: 8px; font-weight: 800; text-transform: uppercase; }
 .recitation-diagnostics dd { margin: 2px 0 0; color: #34483e; overflow-wrap: anywhere; font-size: 10px; font-weight: 700; }
+.transcript-diagnostics { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #c8cbc4; font-size: 12px; }
+.transcript-diagnostics p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.transcript-diagnostics ol { padding: 0; margin: 4px 0 0; list-style: none; }
 .learner-playback { width: 100%; height: 34px; margin-top: 12px; accent-color: #174d42; }
 .feedback-panel { margin-top: 13px; padding: 15px; background: #fffdf8; border: 1px solid #d9d5ca; box-shadow: inset 2px 0 #b38748; }
 .feedback-summary strong { display: block; margin-top: 3px; color: #21463a; font-family: "Fraunces", Georgia, serif; font-size: 25px; font-weight: 600; letter-spacing: -.06em; }.feedback-summary small { display: block; margin-top: 2px; color: #7a847c; font-size: 9px; }.feedback-score { display: grid; width: 43px; height: 43px; place-content: center; color: #986a2f; background: #f8eedc; border: 1px solid #e0c18b; border-radius: 50%; font-size: 11px; font-weight: 800; }.feedback-score.is-strong { color: #174d42; background: #e7f1eb; border-color: #a8c9b4; }

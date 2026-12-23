@@ -60,6 +60,11 @@ import type { CoachSpeechKeyRef } from "@shared/coachSpeech";
 import { resolveTeacherAction, traceTeacherAction, type TeacherAction, type TeachingStep } from "@/lib/teacherAction";
 import { describeStudyTiers } from "@/lib/studyView";
 import { StudyCorrection } from "@/components/StudyCorrection";
+import {
+  TranscriptDiagnostics,
+  transcriptDiagnosticsAllowed,
+  useTranscriptDiagnostics,
+} from "@/components/TranscriptDiagnostics";
 import { LiveTutorPanel } from "@/components/LiveTutorPanel";
 import { useLiveTutor } from "@/hooks/useLiveTutor";
 import { attemptScopeFor, liveTutorSessionView } from "@/lib/liveTutorView";
@@ -564,6 +569,9 @@ export default function Home() {
   const isCheckingRecitation = evaluateRecitation.isPending || evaluateWithTutor.isPending;
   const ingestRecitationChunk = trpc.recitation.ingestChunk.useMutation();
   const me = trpc.auth.me.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  // Staff only, page memory only. See TranscriptDiagnostics.
+  const transcriptDiagnosticsOn = transcriptDiagnosticsAllowed(import.meta.env.VITE_RECITATION_DIAGNOSTICS, me.data?.role);
+  const transcriptDiagnostics = useTranscriptDiagnostics(transcriptDiagnosticsOn);
   const syncProgress = trpc.learner.syncProgress.useMutation();
   const syncQaidaProgress = trpc.learner.syncQaidaProgress.useMutation();
   const recordMemorizationAttempt = trpc.learner.recordMemorizationAttempt.useMutation();
@@ -1245,6 +1253,17 @@ export default function Home() {
         correctionSession: rawReview.correctionSession ?? null,
       };
       setReviewedAttempt({ surah: surahNumber, ayah: activeVerse.number, review, outcome: attemptOutcome, revision: attemptRevision });
+      transcriptDiagnostics.record({
+        surah: surahNumber,
+        ayah: activeVerse.number,
+        scope: review.attemptScope,
+        transcript: review.transcript,
+        words: review.expectedWords,
+        extraWords: review.extraWords,
+        reason: review.verseFollowing.reason,
+        evidence: review.verseFollowing.evidence,
+        focusedWord: review.focusedWordResult,
+      });
       setCorrectionSession(review.correctionSession);
       if (attemptScope === "ayah") setPosition(toVerseFollowingPosition(review.verseFollowing));
       // This is the sole history write point: the recorder's finalized server
@@ -2431,6 +2450,7 @@ export default function Home() {
                   <div><dt>{t("diagnostics.focus")}</dt><dd>{teacherTrace.focusWordIndex ?? t("diagnostics.none")} / {teacherTrace.hasFocusArabic ? t("diagnostics.yes") : t("diagnostics.no")}</dd></div>
                   <div><dt>{t("diagnostics.acoustic")}</dt><dd>{feedback?.quranAwareReview.status ?? t("diagnostics.none")}</dd></div>
                 </dl>
+                {transcriptDiagnosticsOn && <TranscriptDiagnostics attempts={transcriptDiagnostics.attempts} />}
               </section>}
 
               {/* A failure the learner has to get past is never collapsed. */}
