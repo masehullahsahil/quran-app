@@ -269,9 +269,14 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
    * is already reciting. A `stale` answer also means something else moved the
    * lesson first — a live correction, a review — and what the learner pressed
    * still stands, so an intent is asked once more against where it is now.
+   *
+   * Unless something newer has gone out since. A request that hangs is only
+   * waited for so long, and a delayed Finish asked again after the Start that
+   * followed it would stop the lesson the learner has just started.
    */
   const queue = useRef<Promise<unknown> | null>(null);
   const waiting = useRef(0);
+  const lastSent = useRef(0);
   const [busy, setBusy] = useState(false);
   const sendRaw = useCallback(
     async (event: PublicTutorEvent): Promise<TutorHandoff | null> => {
@@ -282,8 +287,9 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
           await Promise.race([ahead, new Promise((resolve) => { timer = setTimeout(resolve, TURN_QUEUE_MAX_WAIT_MS); })]);
           clearTimeout(timer);
         }
+        const sent = (lastSent.current += 1);
         const answer = await sendOnce(event);
-        if (answer?.status !== "stale" || event.type !== "intent") return answer;
+        if (answer?.status !== "stale" || event.type !== "intent" || sent !== lastSent.current) return answer;
         if (sessionRef.current?.sessionId !== answer.session.sessionId) return answer;
         sessionRef.current = answer.session;
         return (await sendOnce(event)) ?? answer;
