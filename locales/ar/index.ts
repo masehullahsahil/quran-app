@@ -200,6 +200,7 @@ export const strings: TranslatableStrings = {
   "handsfree.listenToTheWord": "أنصت إلى الكلمة.",
   "handsfree.goodContinue": "أحسنت. تابع.",
   "handsfree.carryOn": "نكمل من حيث توقّفنا.",
+  "handsfree.finishTheAyah": "بقي القليل. أكمل الآية.",
   "handsfree.pause": "إيقاف مؤقّت",
   "handsfree.resume": "تابع",
   "handsfree.stop": "إنهاء",

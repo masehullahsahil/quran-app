@@ -110,6 +110,12 @@ describe("coach-speech endpoint", () => {
     expect(res.body).toEqual({ error: "neural_voice_not_configured" });
   });
 
+  it("says so apart when a voice is set up but does not answer", async () => {
+    const res = await post({ messageKey: "handsfree.carryOn", language: "en" }, vi.fn().mockResolvedValue(null));
+    expect(res.statusCode).toBe(501);
+    expect(res.body).toEqual({ error: "neural_voice_unavailable" });
+  });
+
   it("resolves the sentence server-side and hands only that to the synthesiser", async () => {
     const synthesizer = vi.fn().mockResolvedValue(Buffer.from("fake-mp3"));
     const res = await post(

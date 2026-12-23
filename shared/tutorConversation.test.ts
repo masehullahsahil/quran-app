@@ -132,10 +132,10 @@ describe("the learner is never shown ten buttons", () => {
 });
 
 describe("whose turn it is", () => {  it("gives the learner the turn whenever the teacher is not speaking", () => {
-    for (const state of ["ready", "listening", "recite-ayah", "paused"] as const) {
+    for (const state of ["ready", "listening", "recite-ayah", "paused", "stopped"] as const) {
       expect(describeTutorView(view(state)).turn, state).toBe("learner");
     }
-    for (const state of ["checking", "correction", "word-recognised", "hint", "uncertain", "complete", "stopped"] as const) {
+    for (const state of ["checking", "correction", "word-recognised", "hint", "uncertain", "complete"] as const) {
       expect(describeTutorView(view(state)).turn, state).toBe("teacher");
     }
   });
@@ -144,6 +144,8 @@ describe("whose turn it is", () => {  it("gives the learner the turn whenever th
     expect(describeTutorView(view("listening")).presence).toBe("listening");
     expect(describeTutorView(view("checking")).presence).toBe("thinking");
     expect(describeTutorView(view("ready")).presence).toBe("waiting");
+    // Phone retest, 23 Dec: "Speaking" over "Stopped for now", and only silence.
+    expect(describeTutorView(view("stopped")).presence).toBe("waiting");
   });
 });
 

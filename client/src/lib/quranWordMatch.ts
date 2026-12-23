@@ -39,3 +39,14 @@ export function sameQuranWord(left: string, right: string): boolean {
   const folded = foldQuranWord(left);
   return folded.length > 0 && folded === foldQuranWord(right);
 }
+
+/**
+ * The words of an ayah, numbered as the server numbers them.
+ *
+ * Quran.com's text puts a space before most pause marks (`رَيْبَ ۛ فِيهِ ۛ`), so
+ * splitting on spaces alone counts the marks as words and every word after the
+ * first mark gets the wrong number. The server's tokeniser leaves them out.
+ */
+export function quranWords(ayah: string): string[] {
+  return ayah.split(/\s+/).filter((token) => foldQuranWord(token).length > 0);
+}

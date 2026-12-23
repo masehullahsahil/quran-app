@@ -109,9 +109,11 @@ export function createCoachSpeechHandler(
 
     const audio = synthesizer ? await synthesizer(text, resolvedLanguage) : null;
     if (!audio) {
-      // No neural voice configured for this deployment: say so plainly so
-      // the client falls back to the browser voice. Never an empty 200.
-      res.status(501).json({ error: "neural_voice_not_configured" });
+      // Say so plainly so the client falls back to the browser voice. Never an
+      // empty 200. The two causes need different people: no credential on this
+      // deployment, or a voice that is set up and did not answer (or does not
+      // cover this language).
+      res.status(501).json({ error: synthesizer ? "neural_voice_unavailable" : "neural_voice_not_configured" });
       return;
     }
 

@@ -37,6 +37,7 @@ import { getTrustedTutorSession, resetLiveTutorSessionsForTests } from "../../..
 import { SUPPORTED_LANGUAGE_CODES } from "@shared/languages";
 import { loadLocale } from "@locales/index";
 import en from "@locales/en";
+import { normalizeForSpeech } from "@/lib/coachSpeechProvider";
 import { VOICE_ACTIVITY_DEFAULTS } from "@/lib/voiceActivity";
 import { LIVE_CHUNK_INTERVAL_MS } from "@shared/liveRecitation";
 import { LIVE_PAUSE, LIVE_RETRY } from "@/hooks/useLiveRecitationStream";
@@ -76,9 +77,15 @@ type LiveAnswer = {
  * the server has committed and the browser does not know it.
  */
 type LiveControl = {
+  /** Fail only this procedure, this many times, before it reaches the server. */
+  failNext?: { name: string; remaining: number; /** Never answer, instead of failing. */ hangs?: boolean };
   /** Answer every tutor and live request with this error. */
   refuse?: { code: string; retryAfterSeconds?: number };
   turnDelayMs?: number;
+  /** Hold the answer to a finished recording this long. */
+  reviewDelayMs?: number;
+  /** The server no longer has the lesson the next finished recording names. */
+  reviewLost?: boolean;
   fault?: { mode: "unreachable" | "lost-response"; remaining: number };
 };
 const callerRef: { current: ReturnType<typeof import("../../../server/routers")["appRouter"]["createCaller"]> | null } = { current: null };
@@ -131,6 +138,14 @@ vi.mock("@/lib/trpc", () => {
         await new Promise((resolve) => setTimeout(resolve, control.turnDelayMs));
       }
 
+      if (name === "recitation.evaluateWithTutor" && control?.reviewDelayMs) {
+        await new Promise((resolve) => setTimeout(resolve, control.reviewDelayMs));
+      }
+      if (name === "recitation.evaluateWithTutor" && control?.reviewLost) {
+        control.reviewLost = false;
+        input = { ...input, session: { ...(input.session as object), sessionId: crypto.randomUUID() } };
+      }
+
       // The transport fault, injected around the real route.
       if (name === "recitation.ingestLiveAudio" && control?.fault && control.fault.remaining > 0) {
         control.fault.remaining -= 1;
@@ -143,6 +158,12 @@ vi.mock("@/lib/trpc", () => {
         // it apart from the case above.
         await (caller[group] as Record<string, (value: unknown) => Promise<unknown>>)[procedure](input);
         throw new Error("response lost");
+      }
+
+      if (control?.failNext && control.failNext.name === name && control.failNext.remaining > 0) {
+        control.failNext.remaining -= 1;
+        if (control.failNext.hangs) return new Promise(() => {});
+        throw new Error("network unreachable");
       }
 
       // The lesson store is not answering: what every one of these routes
@@ -244,7 +265,32 @@ function context(): TrpcContext {
 /* ---------------------------------------------------------- the audio rig */
 
 const played: string[] = [];
-const tracks: { stopped: boolean }[] = [];
+/** Every sentence handed to the speech synthesiser. */
+const spokenText: string[] = [];
+type FakeTrack = { stopped: boolean; muted: boolean; silent: boolean; readyState: "live" | "ended"; stop: () => void };
+const tracks: FakeTrack[] = [];
+/**
+ * What the phone does to the microphone when its own voice speaks.
+ *
+ * `mutes-track`: iOS mutes the live track and does not give it back; only a new
+ * request for the microphone does. `interrupts-context`: the audio graph stops
+ * running until it is resumed. `kills-context`: it never runs again.
+ * `cuts-signal`: everything reports itself healthy and nothing arrives.
+ */
+let phoneVoice: "harmless" | "mutes-track" | "interrupts-context" | "kills-context" | "cuts-signal" = "harmless";
+const contexts: FakeAudioContext[] = [];
+/** The browser will not hand the microphone over. */
+let microphoneRefused = false;
+function phoneSpoke() {
+  if (phoneVoice === "mutes-track") for (const track of tracks) track.muted = true;
+  if (phoneVoice === "cuts-signal") for (const track of tracks) track.silent = true;
+  if (phoneVoice === "interrupts-context" || phoneVoice === "kills-context") {
+    for (const context of contexts) {
+      if (context.state === "running") context.state = "interrupted";
+      if (phoneVoice === "kills-context") context.dead = true;
+    }
+  }
+}
 let inputLevel = 0;
 let clock = 0;
 /** Interval timers, with their own periods, driven by `pump`. */
@@ -254,8 +300,15 @@ let nextTimerId = 1;
 class FakeAnalyser {
   fftSize = 1024;
   smoothingTimeConstant = 0.6;
+  constructor(private context: FakeAudioContext) {}
+  /** A muted track, or a graph that is not running, carries only silence. */
+  private hears() {
+    const { state, track } = this.context;
+    return state === "running" && (track === null || (!track.muted && !track.silent && !track.stopped));
+  }
+  getFloatTimeDomainData(buffer: Float32Array) { buffer.fill(this.hears() ? inputLevel : 0); }
   getByteTimeDomainData(buffer: Uint8Array) {
-    const amplitude = Math.round(inputLevel * 128);
+    const amplitude = this.hears() ? Math.round(inputLevel * 128) : 0;
     for (let index = 0; index < buffer.length; index += 1) {
       buffer[index] = 128 + (index % 2 === 0 ? amplitude : -amplitude);
     }
@@ -263,10 +316,17 @@ class FakeAnalyser {
   disconnect() {}
 }
 class FakeAudioContext {
-  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-  createAnalyser() { return new FakeAnalyser(); }
-  resume() { return Promise.resolve(); }
-  close() { return Promise.resolve(); }
+  state = "running";
+  dead = false;
+  track: FakeTrack | null = null;
+  constructor() { contexts.push(this); }
+  createMediaStreamSource(stream: { getTracks: () => FakeTrack[] }) {
+    this.track = stream.getTracks()[0] ?? null;
+    return { connect() {}, disconnect() {} };
+  }
+  createAnalyser() { return new FakeAnalyser(this); }
+  resume() { if (!this.dead && this.state !== "closed") this.state = "running"; return Promise.resolve(); }
+  close() { this.state = "closed"; return Promise.resolve(); }
 }
 class FakeAudio {
   src = ""; currentTime = 0; playbackRate = 1; volume = 1;
@@ -394,7 +454,11 @@ beforeEach(async () => {
   document.documentElement.dir = "ltr";
   routerCalls.length = 0;
   played.length = 0;
+  spokenText.length = 0;
   tracks.length = 0;
+  contexts.length = 0;
+  phoneVoice = "harmless";
+  microphoneRefused = false;
   transcribed.length = 0;
   transcripts = [];
   inputLevel = 0;
@@ -439,7 +503,11 @@ beforeEach(async () => {
   (globalThis as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
   (window as unknown as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
   (globalThis as { speechSynthesis?: unknown }).speechSynthesis = {
-    speak: (utterance: { onend?: (() => void) | null }) => utterance?.onend?.(),
+    speak: (utterance: { text?: string; onend?: (() => void) | null }) => {
+      spokenText.push(utterance?.text ?? "");
+      phoneSpoke();
+      utterance?.onend?.();
+    },
     cancel: () => {}, getVoices: () => [{ lang: "en-US", name: "Test English" }],
   };
   (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = class {
@@ -451,9 +519,13 @@ beforeEach(async () => {
   Object.defineProperty(navigator, "mediaDevices", {
     value: {
       getUserMedia: async () => {
-        const track = { stopped: false };
+        if (microphoneRefused) throw new Error("NotAllowedError");
+        const track: FakeTrack = {
+          stopped: false, muted: false, silent: false, readyState: "live",
+          stop() { track.stopped = true; track.readyState = "ended"; },
+        };
         tracks.push(track);
-        return { getTracks: () => [{ stop: () => { track.stopped = true; } }] };
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
       },
     },
     configurable: true, writable: true,
@@ -1363,4 +1435,413 @@ describe("a server that asks the learner to wait", () => {
     // One per ayah visited on the way in; none repeated by re-rendering.
     expect(callsTo("tutor.start").length).toBeLessThanOrEqual(2);
   });
+});
+
+/* ------ Phone test, 23 Dec: one word asked for over and over, never made out */
+
+describe("the word is taught, and saying it alone is never made out", () => {
+  const spoke = (key: keyof typeof en.strings) => normalizeForSpeech(en.strings[key]!);
+  const listening = () => inState("learner-listening")() || inState("learner-speaking")();
+
+  async function say(transcript: string) {
+    transcripts = [transcript, transcript, transcript];
+    const before = callsTo("recitation.evaluateWithTutor").length;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await until(() => callsTo("recitation.evaluateWithTutor").length > before);
+    await settle(8);
+    await until(listening);
+  }
+
+  it("plays the word again, then asks for the ayah, and takes the ayah", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // لله is heard a letter out and رَبِّ is not there at all.
+    await say("الحمد للله العالمين");
+    expect(container.querySelector(".tutor-target")?.textContent).toContain(TARGET);
+
+    const unclear = "لا أعرف ماذا أفعل";
+    await say(unclear);
+    const beforeSecond = played.length;
+    await say(unclear);
+    expect(played.slice(beforeSecond)).toContain(WORD_AUDIO_URL);
+    expect(spokenText).toContain(spoke("handsfree.listenToTheWord"));
+
+    await say(unclear);
+    expect(spokenText).toContain(spoke("tutor.reciteFullAyah"));
+    expect(text()).toContain(en.strings["tutor.reciteFullAyah"]!);
+    // Moving on is not hearing it: no such sentence, and no tick on the word.
+    expect(spokenText).not.toContain(spoke("tutor.wordRecognised"));
+    expect(container.querySelector(".tutor-target.is-resolved")).toBeNull();
+    expect(text()).not.toContain(en.strings["feedback.focusedUnclearNext"]!);
+    expect(container.querySelector(".study-index")?.textContent).toBe("02");
+
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => container.querySelector(".study-index")?.textContent === "03")).toBe(true);
+  }, 20_000);
+
+  it("ends hands-free too when the server has ended the lesson", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // A Finish this page does not know of, as from another tab.
+    const caller = callerRef.current!;
+    const event = { type: "intent", intent: "stop" } as const;
+    const current = await caller.tutor.turn({ session: { sessionId: openedSessionId(), revision: 0 }, event });
+    if (current.status === "stale") {
+      await caller.tutor.turn({ session: { sessionId: openedSessionId(), revision: current.session.revision }, event });
+    }
+    await say("الحمد لله العالمين");
+    expect(await until(() => container.querySelector(".handsfree-begin") !== null)).toBe(true);
+    expect(tracks.every((track) => track.stopped)).toBe(true);
+  }, 20_000);
+});
+
+/* ------------- Phone test, 22 Dec: 1:2 without its last word, then a pause */
+
+describe("the last word is missing, and the learner comes back for it", () => {
+  const WITHOUT_LAST = "الحمد لله رب";
+  const LAST_WORD = "العالمين";
+  const shownAyah = () => container.querySelector(".study-index")?.textContent;
+  const listening = () => inState("learner-listening")() || inState("learner-speaking")();
+  const controlButton = (key: "handsfree.pause" | "handsfree.resume" | "handsfree.stop") =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>(".handsfree-control"))
+      .find((node) => (node.textContent ?? "").includes(en.strings[key]!));
+  const prompt = () => normalizeForSpeech(en.strings["handsfree.finishTheAyah"]);
+
+  /** One short turn. Its rolling chunk and its review both hear the same words. */
+  async function say(transcript: string) {
+    transcripts = [transcript, transcript, transcript];
+    const before = callsTo("recitation.evaluateWithTutor").length;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await until(() => callsTo("recitation.evaluateWithTutor").length > before);
+    await settle(8);
+  }
+
+  async function stopBeforeTheLastWord() {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    await say(WITHOUT_LAST);
+    expect(shownAyah()).toBe("02");
+  }
+
+  /* Phone retest, 23 Dec, at 453d0a6: Finish, Start again, and it "cannot hear
+     me at all", under "Stopped for now". */
+
+  it("is listening soon after Finish and Start on a slow connection, and asks the old lesson nothing", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    const old = openedSessionId();
+    const from = routerCalls.length;
+    control().turnDelayMs = 1_500;
+    await act(async () => { controlButton("handsfree.stop")!.click(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".handsfree-begin")!.click(); });
+    // Not a screen that looks ready to be recited to.
+    const begin = container.querySelector<HTMLButtonElement>(".handsfree-begin");
+    expect(begin?.disabled).toBe(true);
+    expect(begin?.textContent).toContain(en.strings["tutor.checking"]);
+
+    expect(await until(listening, 5_000)).toBe(true);
+    control().turnDelayMs = 0;
+    const toOld = routerCalls.slice(from).filter((call) => (call.input.session as { sessionId?: string } | undefined)?.sessionId === old);
+    expect(toOld.map((call) => (call.input.event as { intent?: string } | undefined)?.intent)).toEqual(["stop"]);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 15_000);
+
+  /** The next `count` microphones look healthy and carry nothing at all. */
+  function giveSilentMicrophones(count: number) {
+    const devices = navigator.mediaDevices as unknown as { getUserMedia: () => Promise<unknown> };
+    const real = devices.getUserMedia;
+    let left = count;
+    devices.getUserMedia = async () => {
+      const stream = await real();
+      if (left > 0) { left -= 1; tracks[tracks.length - 1].silent = true; }
+      return stream;
+    };
+  }
+  async function restart() {
+    await click(controlButton("handsfree.stop"));
+    await startLiveTutor();
+  }
+
+  it("keeps asking for a working microphone when the restarted one carries nothing", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    giveSilentMicrophones(2);
+    await restart();
+    // Reciting into it the whole time, as on the phone.
+    for (let tries = 0; tries < 4; tries += 1) { await pump(3_000, QUIET); await settle(8); }
+    expect(await until(listening)).toBe(true);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+    expect(tracks.filter((track) => !track.stopped)).toHaveLength(1);
+  }, 20_000);
+
+  it("offers Carry on rather than a false Listening when no restarted microphone works", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    giveSilentMicrophones(4);
+    await restart();
+    for (let tries = 0; tries < 6; tries += 1) { await pump(3_000, QUIET); await settle(8); }
+    expect(await until(() => Boolean(controlButton("handsfree.resume")))).toBe(true);
+    expect(listening()).toBe(false);
+    // The press asks for the microphone afresh, and this one works.
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 6_000)).toBe(true);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 25_000);
+
+  describe("what the phone-test box shows", () => {
+    it("shows what was heard and why, on a Preview build", async () => {
+      vi.stubEnv("VITE_PREVIEW_DIAGNOSTICS", "1");
+      await stopBeforeTheLastWord();
+      await pump(1_000, QUIET);
+      const lines = container.querySelector('[data-testid="transcript-lines"]')?.textContent ?? "";
+      expect(lines).toContain(WITHOUT_LAST);
+      expect(lines).toContain("1:2 ayah");
+      expect(lines).toContain("partial_progress");
+      expect(text()).toMatch(/Loudest \d\.\d{3}, needs \d\.\d{3}/);
+    });
+
+    it("never shows it anywhere else", async () => {
+      await stopBeforeTheLastWord();
+      await pump(1_000, QUIET);
+      expect(container.querySelector('[data-testid="transcript-lines"]')).toBeNull();
+    });
+  });
+
+  it("asks for the rest of the ayah instead of staying silent, then takes only that word", async () => {
+    await stopBeforeTheLastWord();
+    expect(await until(listening)).toBe(true);
+    expect(spokenText).toContain(prompt());
+    // An unfinished ayah is not a mistake: nothing is called missed.
+    expect(spokenText).not.toContain(normalizeForSpeech(en.strings["tutor.wordMissed"]));
+
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("hears the last word after Pause and Carry on, and asks for it again", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    await click(controlButton("handsfree.pause"));
+    const before = spokenText.length;
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening)).toBe(true);
+    expect(spokenText.slice(before)).toContain(prompt());
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("listens again when Carry on is pressed before the server has answered Pause", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    control().turnDelayMs = 150;
+    await act(async () => { controlButton("handsfree.pause")!.click(); });
+    await act(async () => { controlButton("handsfree.resume")!.click(); });
+    expect(await until(() => callsTo("tutor.turn").filter((call) => (call.input.event as { intent: string }).intent === "resume").length > 0)).toBe(true);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+    expect(await until(listening)).toBe(true);
+    control().turnDelayMs = 0;
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it.each(["pause", "resume"] as const)("listens again when the %s request never reaches the server", async (lost) => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    if (lost === "pause") control().failNext = { name: "tutor.turn", remaining: 1 };
+    await click(controlButton("handsfree.pause"));
+    if (lost === "resume") control().failNext = { name: "tutor.turn", remaining: 1 };
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 6_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 15_000);
+
+  it("listens again when the Carry on request never answers", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    await click(controlButton("handsfree.pause"));
+    control().failNext = { name: "tutor.turn", remaining: 1, hangs: true };
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 10_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
+
+  it.each(["after", "before"] as const)("does not listen until the server has answered Carry on, pressed %s Pause was", async (when) => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    if (when === "after") await click(controlButton("handsfree.pause"));
+    control().turnDelayMs = 2_600;
+    if (when === "before") await act(async () => { controlButton("handsfree.pause")!.click(); });
+    await act(async () => { controlButton("handsfree.resume")!.click(); });
+    // Longer than the fallback that opens an idle microphone waits.
+    expect(await until(listening, 2_200)).toBe(false);
+    expect(await until(listening, 8_000)).toBe(true);
+    control().turnDelayMs = 0;
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
+
+  it("listens when Start follows Finish before the server has answered", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    // Finish and Start, one straight after the other, on a slow connection.
+    control().turnDelayMs = 120;
+    await act(async () => { controlButton("handsfree.stop")!.click(); });
+    await startLiveTutor();
+    expect(await until(listening)).toBe(true);
+    expect(text()).not.toContain(en.strings["tutor.stopped"]!);
+  }, 15_000);
+
+  it("starts a lesson that listens after Finish, on the same ayah", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    const first = openedSessionId();
+    await click(controlButton("handsfree.stop"));
+    expect(container.querySelector(".handsfree-begin")).toBeTruthy();
+
+    await startLiveTutor();
+    // The report: tutor on, "Stopped for now", Pause/Finish, microphone deaf.
+    expect(listening()).toBe(true);
+    expect(text()).not.toContain(en.strings["tutor.stopped"]!);
+    expect(shownAyah()).toBe("02");
+    expect(openedSessionId()).not.toBe(first);
+
+    // Finish ended that recitation, so the new lesson wants the whole ayah.
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("keeps the new lesson when an old recording's answer says its lesson is gone", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    control().reviewDelayMs = 2_000;
+    control().reviewLost = true;
+    const reviews = callsTo("recitation.evaluateWithTutor").length;
+    await say(LAST_WORD);
+    expect(await until(() => callsTo("recitation.evaluateWithTutor").length > reviews)).toBe(true);
+    await click(controlButton("handsfree.stop"));
+    await startLiveTutor();
+    expect(await until(() => control().reviewLost === false, 4_000)).toBe(true);
+    control().reviewDelayMs = 0;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    expect(await until(listening)).toBe(true);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
+
+  it("listens again when the lesson moved on without this screen", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    // Another request saved first: the reference this browser holds is old.
+    await callerRef.current!.tutor.turn({
+      session: { sessionId: openedSessionId(), revision: await openedSessionRevision() },
+      event: { type: "intent", intent: "start" },
+    });
+    await say(LAST_WORD);
+    expect(await until(listening)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("listens again when the recording could not be reviewed", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    control().failNext = { name: "recitation.evaluateWithTutor", remaining: 1 };
+    await say(LAST_WORD);
+    expect(await until(listening, 6_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  });
+
+  it("teaches the skipped word when the last one comes back joined to its و", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // رب left out, as a transcriber really writes it.
+    await say("الحمد لله والعالمين");
+    expect(await until(() => played.includes(WORD_AUDIO_URL))).toBe(true);
+    expect(spokenText).toContain(normalizeForSpeech(en.strings["tutor.wordMissed"]));
+    expect(spokenText).not.toContain(prompt());
+    expect(shownAyah()).toBe("02");
+  });
+
+  it("teaches the last word instead of asking for it a second time", async () => {
+    await stopBeforeTheLastWord();
+    expect(await until(listening)).toBe(true);
+    expect(spokenText).toContain(prompt());
+    const asked = spokenText.length;
+    await say(WITHOUT_LAST);
+    expect(await until(() => played.some((url) => url.endsWith("001_002_004.mp3")))).toBe(true);
+    expect(spokenText.slice(asked)).not.toContain(prompt());
+    expect(shownAyah()).toBe("02");
+  });
+
+  /* Phone retest, 22 Dec night: the neural voice answered 501, so the phone's
+     own voice spoke, and the microphone never heard the learner again. */
+
+  it.each(["mutes-track", "interrupts-context", "kills-context", "cuts-signal"] as const)(
+    "still hears the learner after the phone's own voice speaks (%s)",
+    async (effect) => {
+      phoneVoice = effect;
+      await stopBeforeTheLastWord();
+      expect(spokenText).toContain(prompt());
+      await until(listening);
+      await pump(3_200, QUIET);
+      await until(listening);
+
+      await click(controlButton("handsfree.pause"));
+      await click(controlButton("handsfree.resume"));
+      expect(await until(() => spokenText.includes(normalizeForSpeech(en.strings["handsfree.carryOn"])))).toBe(true);
+      await until(listening);
+      await pump(3_200, QUIET);
+      expect(await until(listening)).toBe(true);
+      await say(LAST_WORD);
+      expect(await until(() => shownAyah() === "03")).toBe(true);
+      // Never two microphones at once: every one given up was released.
+      expect(tracks.filter((track) => !track.stopped)).toHaveLength(1);
+    }, 15_000);
+
+  it("offers Carry on when the browser will not give the microphone back, and that press works", async () => {
+    phoneVoice = "mutes-track";
+    await stopBeforeTheLastWord();
+    microphoneRefused = true;
+    await until(listening);
+    await pump(2_000, QUIET);
+    // Not "Listening" to a dead microphone: the press that can reopen it.
+    expect(await until(() => Boolean(controlButton("handsfree.resume")))).toBe(true);
+    microphoneRefused = false;
+    phoneVoice = "harmless";
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 6_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 15_000);
+
+  it("keeps trying to listen when Carry on is pressed while a recording is still being checked", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    transcripts = [WITHOUT_LAST, WITHOUT_LAST, WITHOUT_LAST];
+    // Longer than Carry on, its sentence and the first try at listening again.
+    control().reviewDelayMs = 4_000;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await click(controlButton("handsfree.pause"));
+    await click(controlButton("handsfree.resume"));
+    expect(listening()).toBe(false);
+    expect(await until(listening, 8_000)).toBe(true);
+    // The recording that was being checked belongs to before the pause.
+    control().reviewDelayMs = 0;
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
 });

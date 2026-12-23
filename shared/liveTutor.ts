@@ -438,6 +438,19 @@ function heldNoLearnerSpeech(evidence: TutorRecitationEvidence): boolean {
   return follow.reason === "no_transcript";
 }
 
+/**
+ * How often a learner is asked for the one word on its own.
+ *
+ * A single short word is what a transcriber is worst at: نَعْبُدُ said alone, and
+ * said well, can come back as an unrelated sentence every time. Asking again
+ * without end would hold a learner on a word they may be saying correctly. So
+ * the second miss plays the recording again, and the third goes on to the whole
+ * ayah, where the word is heard in its place. The word is not marked as heard,
+ * and the ayah is judged from its first word like any other attempt.
+ */
+const WORD_TRIES_BEFORE_REPLAY = 2;
+const WORD_TRIES_BEFORE_AYAH = 3;
+
 function applyRecitation(session: LiveTutorSession, evidence: TutorRecitationEvidence): LiveTutorTurn {
   if (!validateRecitationEvidence(session, evidence)) return reject(session, "inconsistent-evidence");
 
@@ -471,6 +484,38 @@ function applyRecitation(session: LiveTutorSession, evidence: TutorRecitationEvi
         "ask-full-ayah",
         "target-recognised",
         "focused-word",
+      );
+    }
+    const tries = correction.attemptsOnTarget ?? 0;
+    const missed = correction.recognition === "not-recognised"
+      ? { reason: "target-not-recognised", evidence: "focused-word" } as const
+      : { reason: "recitation-uncertain", evidence: "uncertain" } as const;
+    if (tries >= WORD_TRIES_BEFORE_AYAH) {
+      return transition(
+        session,
+        {
+          phase: "recite-ayah",
+          activeCorrection: { ...correction, stage: "recite-ayah" },
+          attemptsOnCurrentAyah: evidence.verseFollowing.attemptsOnCurrentAyah,
+          hintLevel: 0,
+          expectedWordIndex: 1,
+        },
+        "ask-full-ayah",
+        missed.reason,
+        missed.evidence,
+      );
+    }
+    if (tries >= WORD_TRIES_BEFORE_REPLAY) {
+      return transition(
+        session,
+        {
+          phase: "correcting-word",
+          activeCorrection: correction,
+          attemptsOnCurrentAyah: evidence.verseFollowing.attemptsOnCurrentAyah,
+        },
+        "play-target-word",
+        missed.reason,
+        missed.evidence,
       );
     }
     if (correction.recognition === "not-recognised") {

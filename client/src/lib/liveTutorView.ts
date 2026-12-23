@@ -139,6 +139,7 @@ export function liveTutorSessionView(input: LiveTutorViewInput, ayahWordCount: n
   return {
     state,
     target: targetFor(input, ayahWordCount),
+    targetHeard: input.session.activeCorrection?.recognition === "recognised",
     canHearWord: input.canHearWord,
     canHearAyah: input.canHearAyah,
     // The engine decides that help is worth offering; the panel only shows it.

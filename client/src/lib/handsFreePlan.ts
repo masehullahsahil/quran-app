@@ -109,7 +109,26 @@ export type HandsFreePlanInput = {
    * this one. In that gap the plan says nothing and only resumes listening.
    */
   onScreen: boolean;
+  /** Words in the ayah on screen, so an ayah that is nearly done can be told apart. */
+  totalWords?: number;
 };
+
+/**
+ * How few words may be left for the teacher to ask for them out loud.
+ *
+ * A learner who pauses in the middle of a long ayah is breathing, and the
+ * teacher stays quiet and keeps listening. One who stops a word or two short of
+ * the end has usually finished as far as they know, and silence there reads as
+ * a tutor that has stopped working. This only chooses whether to speak: the
+ * server has already decided the ayah is not complete.
+ */
+const NEARLY_DONE_WORDS = 2;
+
+function stoppedNearTheEnd({ session, onScreen, totalWords }: HandsFreePlanInput): boolean {
+  if (!onScreen || !totalWords || session.activeCorrection || session.expectedWordIndex <= 1) return false;
+  const left = totalWords - session.expectedWordIndex + 1;
+  return left >= 1 && left <= NEARLY_DONE_WORDS;
+}
 
 /**
  * The scope the microphone re-opens in, from the engine's phase.
@@ -189,16 +208,23 @@ export function handsFreePlanFor(input: HandsFreePlanInput): HandsFreePlan {
       return terminalPlan([coach("tutor.finished")]);
     case "pause-session":
       return { key, steps: [coach("tutor.paused")], resume: null, terminal: false };
-    // The server does not have this lesson any more. Saying anything about a
-    // correction here would be inventing one (#20 in the brief): the session is
-    // gone, so the plan is empty and the UI asks to reconnect.
+    // The last request was not applied: it named a revision the lesson has
+    // moved past, or evidence that did not fit it. What came back is where the
+    // lesson really is, so nothing is said about the recitation and, if that
+    // lesson is still running, the microphone opens again for it. Treating this
+    // as an ending left a running lesson that no longer listened. A lesson that
+    // is truly gone comes back without a session and never reaches a plan.
     case "refresh-session":
-      return terminalPlan();
+      if (session.phase === "stopped" || session.phase === "completed") return terminalPlan();
+      return { key, steps: [], resume: session.phase === "paused" ? null : scope, terminal: false };
 
     // The correction, in full. This is the sequence the whole feature is for.
     case "play-target-word": {
       if (!input.onScreen) return { key, steps: [], resume: scope, terminal: false };
-      steps.push(coach("tutor.wordMissed"));
+      // Played again because the word alone was not made out: that is not a
+      // second missed word, so it is not announced as one.
+      const again = action.reason === "target-not-recognised" || action.reason === "recitation-uncertain";
+      steps.push(coach(again ? "handsfree.listenToTheWord" : "tutor.wordMissed"));
       if (input.canPlayWord) {
         steps.push({ kind: "qari-word" });
       } else if (input.canPlayAyah) {
@@ -228,15 +254,13 @@ export function handsFreePlanFor(input: HandsFreePlanInput): HandsFreePlan {
       return { key, steps, resume: scope, terminal: false };
     }
 
-    // The ayah went through and the lesson has moved. One short sentence, then
-    // listening continues on the new ayah.
+    // The ayah went through and the lesson has moved: one short sentence, then
+    // listening continues on the new ayah. Or the learner stopped just short of
+    // the end: ask for the rest, without calling anything a mistake.
     case "continue-recitation":
-      return {
-        key,
-        steps: action.reason === "ayah-completed" ? [coach("handsfree.goodContinue")] : [],
-        resume: scope,
-        terminal: false,
-      };
+      if (action.reason === "ayah-completed") steps.push(coach("handsfree.goodContinue"));
+      else if (stoppedNearTheEnd(input)) steps.push(coach("handsfree.finishTheAyah"));
+      return { key, steps, resume: scope, terminal: false };
 
     case "play-current-ayah":
       return { key, steps: input.canPlayAyah ? [{ kind: "qari-ayah" }] : [], resume: scope, terminal: false };
@@ -285,6 +309,7 @@ export function handsFreePlanFor(input: HandsFreePlanInput): HandsFreePlan {
       // finished. Explanatory speech only, never Quran audio.
       if (session.activeCorrection?.stage === "recite-ayah") steps.push(coach("tutor.reciteFullAyah"));
       else if (session.activeCorrection) steps.push(coach("handsfree.nowYouSayIt"));
+      else if (stoppedNearTheEnd(input)) steps.push(coach("handsfree.finishTheAyah"));
       return { key, steps, resume: scope, terminal: false };
     }
 
@@ -329,6 +354,27 @@ export const HANDS_FREE_TIMING = {
    * syllable of "Now you say it."
    */
   resumeDelayMs: 350,
+  /**
+   * How long a running lesson may sit with a closed microphone and nothing to
+   * say before the page opens it again. Longer than `resumeDelayMs`, so it only
+   * ever acts when no plan did.
+   */
+  relistenMs: 1_500,
+  /** How often the open microphone is checked for being able to hear at all. */
+  inputCheckMs: 250,
+  /**
+   * How long a muted track or a stopped audio graph gets to come back by
+   * itself before the microphone is asked for again. Phones mute it for a
+   * moment around their own voice; some never give it back.
+   */
+  inputGraceMs: 500,
+  /**
+   * How long an open turn may carry exactly nothing — not a quiet room, no
+   * signal at all — before the microphone is asked for again, once.
+   */
+  flatInputMs: 2_500,
+  /** How long to wait before telling the server again that the learner is back. */
+  resumeRetryMs: 3_000,
   /** How long a trusted recording may take to start before it is given up on. */
   playbackTimeoutMs: 8_000,
   /**

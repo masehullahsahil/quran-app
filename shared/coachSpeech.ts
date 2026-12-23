@@ -88,6 +88,7 @@ export const SPEAKABLE_COACH_KEYS: readonly StringKey[] = [
   "handsfree.listenToTheWord",
   "handsfree.goodContinue",
   "handsfree.carryOn",
+  "handsfree.finishTheAyah",
   "feedback.coachPerfectSpoken",
   "feedback.coachGoodSpoken",
   "feedback.unavailableSpoken",

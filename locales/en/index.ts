@@ -402,6 +402,7 @@ export const strings = {
   "handsfree.listenToTheWord": "Listen to the word.",
   "handsfree.goodContinue": "Good. Carry on.",
   "handsfree.carryOn": "Carrying on where we stopped.",
+  "handsfree.finishTheAyah": "Almost there. Finish the ayah.",
   "handsfree.pause": "Pause",
   "handsfree.resume": "Carry on",
   "handsfree.stop": "Finish",

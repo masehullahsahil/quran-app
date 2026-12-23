@@ -91,7 +91,7 @@ export const SILENT_TTS_CHECK_MS = 400;
 
 export function useTutorPlaybackOrchestrator(
   input: TutorPlaybackInput,
-): TutorPlaybackState & { unlockAudio: () => void } {
+): TutorPlaybackState & { unlockAudio: () => void; releaseAudio: () => void } {
   const [state, setState] = useState<TutorPlaybackState>({ line: null, lineSpoken: false, step: null, performing: false });
   const performedRef = useRef<string | null>(null);
   /** Bumped by every new plan and by disabling, so an old run stops cleanly. */
@@ -157,6 +157,13 @@ export function useTutorPlaybackOrchestrator(
     } catch {
       /* unlocking is best-effort; the <audio> fallback remains */
     }
+  }, []);
+
+  /** The lesson is over: close what `unlockAudio` opened. */
+  const releaseAudio = useCallback(() => {
+    try {
+      providerRef.current?.releaseAudio?.();
+    } catch { /* nothing was open */ }
   }, []);
 
   const stopAudio = useCallback(() => {
@@ -480,7 +487,7 @@ export function useTutorPlaybackOrchestrator(
     silenceSuperseded();
   }, [silenceSuperseded]);
 
-  return { ...state, unlockAudio };
+  return { ...state, unlockAudio, releaseAudio };
 }
 
 function wait(ms: number): Promise<void> {

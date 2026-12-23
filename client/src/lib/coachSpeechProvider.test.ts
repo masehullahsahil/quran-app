@@ -9,7 +9,7 @@
  * key, never text. There is no parameter that could carry Quranic Arabic into
  * a synthesiser, and the tests below prove the old raw-text door is gone.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BrowserCoachSpeechProvider,
   COACH_PROSODY,
@@ -18,6 +18,7 @@ import {
   normalizeForSpeech,
   rankCoachVoices,
   ServerNeuralCoachSpeechProvider,
+  getLastNeuralDiagnostic,
   type CoachSpeechTextResolver,
 } from "./coachSpeechProvider";
 import type { SpeechLike } from "./coachSpeech";
@@ -333,6 +334,22 @@ describe("the server neural provider", () => {
     expect(noEndpoint.canSpeak("en")).toBe(false);
   });
 
+  it("asks once for a voice the server does not have, and keeps asking for one that only failed", async () => {
+    for (const [error, requests] of [["neural_voice_not_configured", 1], ["neural_voice_unavailable", 2]] as const) {
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error }), { status: 501 }));
+      const provider = new ServerNeuralCoachSpeechProvider(
+        { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] }, fetchImpl as unknown as typeof fetch,
+      );
+      for (let line = 0; line < 2; line += 1) {
+        if (!provider.canSpeak("en")) continue;
+        const outcome = await provider.speak({ messageKey: "handsfree.carryOn", language: "en" });
+        expect(outcome).toEqual({ spoken: false, reason: "provider-unavailable" });
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(requests);
+      expect(getLastNeuralDiagnostic()).toMatchObject({ outcome: "fetch-not-ok-501", error });
+    }
+  });
+
   it("speaks through the same-origin endpoint and reports the utterance end", async () => {
     const audio = audioHarness();
     const fetchImpl = vi.fn().mockResolvedValue({
@@ -549,6 +566,103 @@ describe("neural provider Web Audio unlock (autoplay policy)", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+/* Phone test, 23 Dec: fetch 200, 15.9 KB, "web-audio-failed-provider-unavailable".
+   That one label covered a sentence the learner stopped and audio that would not
+   play, and a real failure went straight to the phone's own voice. */
+describe("neural provider when Web Audio does not play the sentence", () => {
+  type Graph = { state: string; currentTime: number; resume: () => Promise<void>; decodeAudioData: unknown; createBufferSource: () => unknown; destination: object };
+  const request = { messageKey: "tutor.wordMissed", language: "en" } as const;
+
+  function rig(graph: Partial<Graph> = {}) {
+    const source = { buffer: null as unknown, connect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null as (() => void) | null };
+    const ctx: Graph = {
+      state: "running", currentTime: 0, resume: vi.fn(async () => { ctx.state = "running"; }),
+      decodeAudioData: vi.fn(async () => ({ duration: 2 })), createBufferSource: () => source, destination: {}, ...graph,
+    };
+    vi.stubGlobal("AudioContext", vi.fn(() => ctx));
+    const element = audioHarness();
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, blob: async () => new Blob(["audio"], { type: "audio/mpeg" }) }));
+    const provider = new ServerNeuralCoachSpeechProvider(
+      { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] }, fetchImpl as unknown as typeof fetch, () => element as never,
+    );
+    provider.unlockAudio();
+    return { ctx, source, element, provider };
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("calls a sentence that was stopped cancelled, not failed, and does not play it another way", async () => {
+    const { provider, element, source } = rig();
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+    provider.cancel();
+    expect((await pending).spoken).toBe(false);
+    expect(getLastNeuralDiagnostic()).toMatchObject({ outcome: "cancelled", error: expect.stringMatching(/^stopped while playing/) });
+    expect(element.play).not.toHaveBeenCalled();
+  });
+
+  it("plays the same audio through the element when it cannot be decoded, and says why", async () => {
+    const { provider, element } = rig({ decodeAudioData: vi.fn(async () => { throw new DOMException("no", "EncodingError"); }) });
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(element.play).toHaveBeenCalled());
+    element.onended?.();
+    expect(await pending).toEqual({ spoken: true, voiceLang: "en" });
+    expect(getLastNeuralDiagnostic()).toMatchObject({
+      outcome: "element-spoken-after-web-audio-failed", error: "web audio failed while decoding: EncodingError",
+    });
+  });
+
+  it("closes the audio graph when the lesson ends, and opens another on the next press", async () => {
+    const close = vi.fn(async () => {});
+    const { provider, source, ctx } = rig({ close } as never);
+    provider.releaseAudio();
+    expect(close).toHaveBeenCalledTimes(1);
+    ctx.state = "running";
+    provider.unlockAudio();
+    expect(AudioContext).toHaveBeenCalledTimes(2);
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+    source.onended?.();
+    expect((await pending).spoken).toBe(true);
+  });
+
+  it("understands an iPhone that answers the decoding through callbacks only", async () => {
+    const { provider, source } = rig({
+      decodeAudioData: (_bytes: ArrayBuffer, done: (buffer: unknown) => void) => { setTimeout(() => done({ duration: 2 }), 1); },
+    });
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+    source.onended?.();
+    expect(await pending).toEqual({ spoken: true, voiceLang: "en" });
+  });
+
+  it("wakes an interrupted audio graph before giving up on it", async () => {
+    const { provider, source, ctx } = rig();
+    ctx.state = "interrupted";
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+    source.onended?.();
+    expect((await pending).spoken).toBe(true);
+  });
+
+  it.each([
+    ["near its start, by playing it the other way", 0.2, true],
+    ["after most of it, by going on", 1.5, false],
+  ])("does not wait for a sentence the phone stopped %s", async (_name, reached, otherWay) => {
+    const { provider, source, ctx, element } = rig({ resume: async () => {} });
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+    ctx.currentTime = reached;
+    ctx.state = "interrupted";
+    if (otherWay) {
+      await vi.waitFor(() => expect(element.play).toHaveBeenCalled(), { timeout: 3_000 });
+      element.onended?.();
+    }
+    expect((await pending).spoken).toBe(true);
+    expect(source.stop).toHaveBeenCalled();
+    expect(element.play).toHaveBeenCalledTimes(otherWay ? 1 : 0);
   });
 });
 

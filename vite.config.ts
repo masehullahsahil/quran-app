@@ -47,6 +47,11 @@ export default defineConfig(({ command, mode }) => {
 
   return {
     plugins,
+    define: {
+      // Vercel says which deployment it is building. Preview only, so what the
+      // phone-test box shows can never reach a production build.
+      "import.meta.env.VITE_PREVIEW_DIAGNOSTICS": JSON.stringify(process.env.VERCEL_ENV === "preview" ? "1" : ""),
+    },
     resolve: {
       alias: {
         "@": path.resolve(projectRoot, "client", "src"),

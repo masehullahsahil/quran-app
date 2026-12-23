@@ -306,6 +306,11 @@ function focusedVerseFollowing(input: {
   };
 }
 
+function withNextStep<T extends object>(review: T, language: SupportedLanguageCode, nextStep: CoachTextRef) {
+  const sentence = resolveCoachTextRef(language, nextStep);
+  return { ...review, fallbackNextStep: nextStep, nextStep: sentence, spokenGuidance: sentence, spokenGuidanceKey: nextStep };
+}
+
 function focusedCorrectionSession(
   target: ValidatedCorrectionTarget,
   recognition: TargetRecognition,
@@ -976,7 +981,15 @@ export const recitationRouter = (() => {
       // now-stale completion result to the browser as an accepted tutor turn.
       // The outcome travels with the pair so every surface reads one verdict.
       return respond(tutor.status === "updated"
-        ? { recitation, tutor, outcome: tutorOutcome(tutor, recitation.verseFollowing.reason) }
+        ? {
+            // The lesson went on to the whole ayah without having made the word
+            // out, so the review must not still ask for the word alone.
+            recitation: trustedInput.attemptScope === "word" && tutor.action.kind === "ask-full-ayah" && tutor.action.reason !== "target-recognised"
+              ? withNextStep(recitation, trustedInput.uiLanguage, { key: "tutor.reciteFullAyah" })
+              : recitation,
+            tutor,
+            outcome: tutorOutcome(tutor, recitation.verseFollowing.reason),
+          }
         : { recitation: null, tutor, outcome: tutorOutcome(tutor) });
     }),
     // Validation observation (real-device validation plan, Wave 0): records

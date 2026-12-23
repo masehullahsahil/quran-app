@@ -198,6 +198,7 @@ export const strings: TranslatableStrings = {
   "handsfree.listenToTheWord": "کلمې ته غوږ ونیسئ.",
   "handsfree.goodContinue": "ښه دي. مخته لاړ شئ.",
   "handsfree.carryOn": "له هغه ځایه چې ودرېدو، مخته ځو.",
+  "handsfree.finishTheAyah": "لږ پاتې دي. آیت پوره کړئ.",
   "handsfree.pause": "درول",
   "handsfree.resume": "مخته لاړ شئ",
   "handsfree.stop": "پای",

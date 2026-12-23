@@ -803,6 +803,18 @@ describe("stopping", () => {
     expect(container.querySelector(".study-index")?.textContent).toBe("02");
   });
 
+  it("is still listening after a long silence, and submits none of it", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // Past the safety cap, which closes a turn nobody spoke in.
+    await pump(VOICE_ACTIVITY_DEFAULTS.maxTurnMs + 500, QUIET);
+    expect(attempts).toEqual([]);
+    expect(await untilListening()).toBe(true);
+    await recite();
+    expect(attempts).toEqual(["ayah"]);
+  });
+
   it("releases the microphone on Finish", async () => {
     await mount();
     await openLesson();
