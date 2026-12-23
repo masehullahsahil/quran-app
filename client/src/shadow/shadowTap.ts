@@ -24,7 +24,8 @@ export type ShadowCaptureEvent =
    * `replayMs` of sound just before this already belongs to the learner.
    */
   | { type: "turn-armed"; turnId: string; replayMs: number }
-  | { type: "turn-closed"; turnId: string };
+  /** `submitted`: the recording goes to the tutor. False when it was abandoned or interrupted. */
+  | { type: "turn-closed"; turnId: string; submitted: boolean };
 
 export type ShadowEvent =
   | ShadowCaptureEvent

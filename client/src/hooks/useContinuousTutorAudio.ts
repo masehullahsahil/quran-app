@@ -469,7 +469,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     const effective: TurnEndReason = reason === "manual" && !learnerSpoke ? "abandoned" : reason;
     turn.endReason = effective;
     turn.submit = effective === "silence" || effective === "max-turn" || effective === "manual";
-    callbacks.current.onShadowCapture?.({ type: "turn-closed", turnId: turn.turnId });
+    callbacks.current.onShadowCapture?.({ type: "turn-closed", turnId: turn.turnId, submitted: turn.submit });
     emitAttemptTrace(callbacks.current.onAttemptTrace, {
       stage: "capture.finalized",
       path: "final",

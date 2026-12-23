@@ -87,6 +87,7 @@ type OpenTurn = {
   current: ShadowVerdict | null;
   tilawa: ShadowVerdict | null;
   computeRatio: number | null;
+  plan: TakePlan | null;
 };
 
 export function createShadowController(input: ShadowControllerInput): ShadowController {
@@ -139,9 +140,9 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
       abstained: open.turn.abstained !== null,
       pronunciationNotes: open.turn.pronunciationNotes,
       computeRatio: open.computeRatio,
-      plan: state.nextPlan,
+      plan: open.plan,
     };
-    update({ rows: [row, ...state.rows].slice(0, MAX_ROWS), nextPlan: null });
+    update({ rows: [row, ...state.rows].slice(0, MAX_ROWS) });
   }
 
   const startTurn = (lesson: ShadowLesson) => startShadowTurn({
@@ -167,6 +168,7 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
       current: null,
       tilawa: null,
       computeRatio: null,
+      plan: null,
     };
     turns.set(open.turnId, open);
     for (const id of Array.from(turns.keys()).slice(0, -MAX_PENDING)) turns.delete(id);
@@ -207,11 +209,25 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     for (const block of keep) sendAudio(open, block);
   }
 
-  function closeTurn(turnId: string) {
+  /**
+   * The take has just ended, so what staff marked is about this one. Any later
+   * and it could be the mark for the next take, made while this one was being
+   * checked. Any earlier and it is missed: the microphone is often open before
+   * staff have marked anything.
+   */
+  function claimPlan(open: OpenTurn) {
+    if (!state.nextPlan) return;
+    open.plan = state.nextPlan;
+    update({ nextPlan: null });
+  }
+
+  function closeTurn(turnId: string, submitted: boolean) {
     stopPcm(turnId);
     const open = turns.get(turnId);
     if (!open) return;
     open.closed = true;
+    // An abandoned turn was not a take, so the mark waits for the real one.
+    if (submitted) claimPlan(open);
     post({ type: "end", turnId });
     settle(open);
   }
@@ -220,11 +236,12 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     if (disposed) return;
     if (event.type === "turn-opened") openTurn(event);
     else if (event.type === "turn-armed") armTurn(event.turnId, event.replayMs);
-    else if (event.type === "turn-closed") closeTurn(event.turnId);
+    else if (event.type === "turn-closed") closeTurn(event.turnId, event.submitted);
     else {
       const open = turns.get(event.turnId);
       if (!open) return;
       const atMs = now() - open.startedAt;
+      if (event.type === "interrupted") claimPlan(open);
       open.current = event.type === "interrupted" ? currentOmission(event.omission, atMs) : currentVerdict(event.following, atMs);
       settle(open);
     }

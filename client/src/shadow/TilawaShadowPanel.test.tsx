@@ -84,7 +84,7 @@ describe("the staff-only shadow", () => {
     await opened();
     await emit({ type: "turn-armed", turnId: "t1", replayMs: 0 });
     worker.say(omitted("confirmed"));
-    await emit({ type: "turn-closed", turnId: "t1" });
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
     worker.say({ type: "ended", turnId: "t1", audioMs: 1_000, computeMs: 250 });
     expect(container.querySelectorAll("li")).toHaveLength(0);
     await emit({ type: "reviewed", turnId: "t1", following: reviewed });
@@ -99,7 +99,7 @@ describe("the staff-only shadow", () => {
     workers[0].say(ready());
     await opened();
     workers[0].say(omitted("suspected"));
-    await emit({ type: "turn-closed", turnId: "t1" });
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
     await emit({ type: "reviewed", turnId: "t1", following: reviewed });
     workers[0].say({ type: "ended", turnId: "t1", audioMs: 1_000, computeMs: 250 });
     expect(container.querySelectorAll("li")).toHaveLength(1);
@@ -117,7 +117,7 @@ describe("the staff-only shadow", () => {
     hear(3, 50);
     // 100 ms the detector gave back, 200 ms before it, then live sound.
     expect(workers[0].heardSamples()).toEqual([...Array(300).fill(2), ...Array(50).fill(3)]);
-    await emit({ type: "turn-closed", turnId: "t1" });
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
     hear(4, 50);
     expect(workers[0].heardSamples()).not.toContain(4);
   });
@@ -127,7 +127,7 @@ describe("the staff-only shadow", () => {
     await opened();
     expect(workers[0].types()).toEqual(["load", "start"]);
     workers[0].say(ready());
-    await emit({ type: "turn-closed", turnId: "t1" });
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
     await emit({ type: "reviewed", turnId: "t1", following: reviewed });
     workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
     expect(container.querySelectorAll("li")).toHaveLength(1);
@@ -146,7 +146,7 @@ describe("the staff-only shadow", () => {
     await opened();
     workers[0].say(ready(5));
     workers[0].say(omitted("confirmed"));
-    await emit({ type: "turn-closed", turnId: "t1" });
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
     await emit({ type: "reviewed", turnId: "t1", following: reviewed });
     workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
     expect(text()).toContain("no answer (word counts differ)");
@@ -160,12 +160,57 @@ describe("the staff-only shadow", () => {
     await act(async () => { select.value = "clean"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     await opened();
     workers[0].say(omitted("confirmed"));
-    await emit({ type: "turn-closed", turnId: "t1" });
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
     await emit({ type: "reviewed", turnId: "t1", following: reviewed });
     workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
     expect(text()).toContain("Marked takes: 1 of 16. False corrections on 1 clean: Tilawa 1, tutor 0.");
     // Used once, so the next take is not marked by accident.
     expect(container.querySelector("select")!.value).toBe("");
+  });
+});
+
+describe("which take a mark belongs to", () => {
+  const mark = (value: string) => act(async () => {
+    const select = container.querySelector("select")!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const next = () => container.querySelector("select")!.value;
+  const rowMark = () => container.querySelector<HTMLSelectElement>("li select")!.value;
+  const ended: TilawaResponse = { type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 };
+
+  it("keeps a mark made while the last take is checked for the next one", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await mark("clean");
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await mark("planted");
+    workers[0].say(ended);
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    expect(rowMark()).toBe("clean");
+    expect(next()).toBe("planted");
+  });
+
+  it("does not spend it on an abandoned turn", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await mark("clean");
+    await emit({ type: "turn-closed", turnId: "t1", submitted: false });
+    expect(next()).toBe("clean");
+  });
+
+  it("gives it to a take the tutor interrupted", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await mark("planted");
+    await emit({ type: "turn-closed", turnId: "t1", submitted: false });
+    await emit({ type: "interrupted", turnId: "t1", omission: { targetWordIndex: 3 } });
+    workers[0].say(ended);
+    expect(rowMark()).toBe("planted");
+    expect(next()).toBe("");
   });
 });
 
@@ -206,7 +251,7 @@ describe("when Tilawa cannot run", () => {
   it("never lets a fault reach the lesson", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     tap.subscribe(() => { throw new Error("shadow fault"); });
-    expect(() => tap.emit({ type: "turn-closed", turnId: "t1" })).not.toThrow();
+    expect(() => tap.emit({ type: "turn-closed", turnId: "t1", submitted: true })).not.toThrow();
   });
 
   it("stops everything when it is taken off the page", async () => {
