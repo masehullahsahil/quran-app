@@ -1952,6 +1952,19 @@ export default function Home() {
   }, [handsFreeOn, pageAudioActive]);
 
   /**
+   * The server ended this lesson and the page did not: a Finish that took
+   * effect late, or one from another tab. It takes no more recordings, so
+   * "Stopped for now" beside "Waiting for you" would be a microphone nobody
+   * answers. Hands-free ends too, which puts Start back on screen.
+   */
+  const endedOnServer = handsFreeOn && !tutor.busy && handsFreeTurn?.session.phase === "stopped";
+  useEffect(() => {
+    if (!endedOnServer) return;
+    continuousRef.current.stop();
+    setHandsFreeOn(false);
+  }, [endedOnServer]);
+
+  /**
    * A running lesson never sits with a closed microphone.
    *
    * Normally the tutor's next plan opens it. Some answers bring no new plan: a

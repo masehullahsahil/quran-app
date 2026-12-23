@@ -240,6 +240,55 @@ function withinOneLetter(left: string, right: string): boolean {
   return Math.max(left.length, right.length) - start - end <= 1;
 }
 
+/** Letter changes between two words, for comparing likenesses only. */
+function letterDistance(left: string, right: string): number {
+  const a = lettersOf(left);
+  const b = lettersOf(right);
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
+
+/**
+ * The word that was left out, when the first imperfect word is only a word
+ * heard differently.
+ *
+ * 1:5 without وَإِيَّاكَ is often written إياك نعبدو نستعين. Something was heard for
+ * نَعْبُدُ and nothing at all for وَإِيَّاكَ, so the omission is what is certain, and the
+ * one to teach. Teaching نَعْبُدُ would correct a word the learner did say.
+ *
+ * Each word heard differently before it must belong where it sits: it resembles
+ * that word, or directly precedes the omission, shares at least half its letters
+ * and is closer to its own word than to the omitted one. Otherwise which of them was left out is not known,
+ * and the first gap stands. Chooses what to teach; never completes an ayah.
+ */
+function omissionBehindMisheardWords(alignment: TranscriptAlignment, firstGap: number): AlignedWord | null {
+  const words = alignment.expectedWords.filter((word) => word.wordIndex !== null && word.wordIndex >= firstGap);
+  if (words[0]?.status !== "review") return null;
+  const at = words.findIndex((word) => word.status === "missing");
+  if (at < 0) return null;
+  const omitted = words[at];
+
+  const belongs = words.slice(0, at).every((word, index, before) => {
+    if (word.status !== "review" || resemblesArabicWord(word.expected, word.heard)) return true;
+    const directlyBefore = before.slice(index).every((next) => next.status === "review");
+    if (!directlyBefore || word.heard === null) return false;
+    const distance = letterDistance(word.heard, word.expected);
+    const longest = Math.max(lettersOf(word.heard).length, lettersOf(word.expected).length);
+    return distance * 2 <= longest && distance < letterDistance(word.heard, omitted.expected);
+  });
+  const wentPast = words.slice(at + 1).some((word) => word.status === "matched" || (
+    word.status === "review" && resemblesArabicWord(word.expected, word.heard) && !resemblesArabicWord(omitted.expected, word.heard)
+  ));
+  return belongs && wentPast ? omitted : null;
+}
+
 /**
  * Whether the attempt is exactly the rest of the ayah: an unbroken run ending on
  * the final word, starting no later than the word the learner was held on.
@@ -359,6 +408,8 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
     if (gapRun > maxGapRun) maxGapRun = gapRun;
   }
 
+  const omitted = omissionBehindMisheardWords(alignment, firstGap);
+  if (omitted?.wordIndex) firstGap = omitted.wordIndex;
   const gapWord = alignment.expectedWords.find(
     (word) => word.wordIndex === firstGap && (word.status === "missing" || word.status === "review"),
   );
@@ -388,7 +439,7 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
     word.status === "review" && word.wordIndex !== null && word.wordIndex > firstGap &&
     resemblesArabicWord(word.expected, word.heard) && !resemblesArabicWord(gapWord.expected, word.heard)
   ));
-  const passedTheGap = firstGap <= total && (lastMatched > firstGap || reachedNearly);
+  const passedTheGap = firstGap <= total && (omitted !== null || lastMatched > firstGap || reachedNearly);
   const sufficient = finishesFromHere || (
     coverage >= ADVANCE_COVERAGE &&
     maxGapRun <= MAX_GAP_RUN &&

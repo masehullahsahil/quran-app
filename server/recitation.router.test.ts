@@ -1038,6 +1038,73 @@ describe("recitation.evaluateWithTutor", () => {
     expect(calls.filter(url => url.includes("/verses/by_chapter/1?"))).toHaveLength(1);
   });
 
+  /* Phone test, 23 Dec: 1:5 without وَإِيَّاكَ. The teacher taught نَعْبُدُ instead, and
+     then asked for that one word for ever, because it was never made out. */
+  describe("1:5 recited without وَإِيَّاكَ", () => {
+    const SKIPPED = "إياك نعبدو نستعين";
+    const WHOLE = "إياك نعبد وإياك نستعين";
+
+    async function lesson(address: string, transcript: string[]) {
+      vi.stubEnv("OPENAI_API_KEY", "test-key");
+      stubServices({ transcript });
+      const { appRouter } = await import("./routers");
+      const caller = appRouter.createCaller(contextForClient(address));
+      let session = (await caller.tutor.start({ mode: "guided-recitation", surah: 1, ayah: 5, totalAyahs: 7, learnerLanguage: "en" })).session;
+      return async (attemptScope: "ayah" | "word") => {
+        const answer = await caller.recitation.evaluateWithTutor({ session: reference(session), attempt: { ...audioAttempt, attemptScope } });
+        if (answer.tutor.status !== "updated" || !answer.recitation) throw new Error(`not judged: ${answer.tutor.status}`);
+        session = answer.tutor.session;
+        return { ...answer, tutor: answer.tutor, recitation: answer.recitation };
+      };
+    }
+
+    it("teaches the omitted word, not the one before it that was heard differently", async () => {
+      const recite = await lesson("203.0.113.91", [SKIPPED]);
+      const { tutor } = await recite("ayah");
+      expect(tutor.action).toMatchObject({ kind: "play-target-word", targetWordIndex: 3, targetArabic: FATIHA[4].split(" ")[2], canAdvance: false });
+      expect(tutor.session).toMatchObject({ ayah: 5, lastCompletedAyah: null });
+    });
+
+    it.each([
+      ["unclear", "لا أعرف ماذا أفعل", "recitation-uncertain"],
+      ["another word", "نعمودو", "target-not-recognised"],
+    ])("goes on to the whole ayah when the word alone keeps coming back as %s", async (_name, heard, reason) => {
+      const recite = await lesson("203.0.113.92", [SKIPPED, heard, heard, heard, SKIPPED, heard, heard, heard, WHOLE]);
+      await recite("ayah");
+      for (const round of [1, 2]) {
+        const first = await recite("word");
+        expect(first.tutor.session.phase, `round ${round}`).toBe("correcting-word");
+        // The recording again, rather than the same request in silence.
+        expect((await recite("word")).tutor.action).toMatchObject({ kind: "play-target-word", reason, targetWordIndex: 3 });
+
+        const third = await recite("word");
+        expect(third.tutor.action).toMatchObject({ kind: "ask-full-ayah", reason, canAdvance: false, nextChannel: "listen-for-full-ayah" });
+        expect(third.recitation.nextStep).toBe(en.strings["tutor.reciteFullAyah"]);
+        expect(third.recitation.spokenGuidanceKey).toEqual({ key: "tutor.reciteFullAyah" });
+        // Nothing was accepted: the word is not heard, and the ayah not done.
+        expect(third.tutor.session).toMatchObject({ ayah: 5, lastCompletedAyah: null, expectedWordIndex: 1, activeCorrection: { recognition: expect.not.stringMatching(/^recognised$/) } });
+        if (round === 1) {
+          // Still without the word: still not accepted, and it is taught again.
+          const again = await recite("ayah");
+          expect(again.tutor.action).toMatchObject({ kind: "play-target-word", targetWordIndex: 3, canAdvance: false });
+          expect(again.tutor.session).toMatchObject({ ayah: 5, lastCompletedAyah: null });
+        }
+      }
+      expect((await recite("ayah")).tutor.session).toMatchObject({ ayah: 6, lastCompletedAyah: 5, activeCorrection: null });
+    });
+
+    it("does not take the omitted word on its own for the ayah after moving on", async () => {
+      const recite = await lesson("203.0.113.93", [SKIPPED, "نعمودو", "نعمودو", "نعمودو", "وإياك", "وإياك نستعين"]);
+      await recite("ayah");
+      for (let tries = 0; tries < 3; tries += 1) await recite("word");
+      for (let tries = 0; tries < 2; tries += 1) {
+        const { tutor } = await recite("ayah");
+        expect(tutor.session).toMatchObject({ ayah: 5, lastCompletedAyah: null });
+        if (tutor.session.phase === "correcting-word") break;
+      }
+    });
+  });
+
   it("rejects client-supplied Quran context and correction targets at the schema boundary", async () => {
     vi.stubEnv("OPENAI_API_KEY", "test-key");
     const calls = stubServices({ transcript: "رب" });

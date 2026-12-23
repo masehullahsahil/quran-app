@@ -131,6 +131,8 @@ export type TutorSessionView = {
   state: TutorState;
   /** The word under correction, when the engine named one. */
   target?: { arabic: string; wordIndex: number; totalWords: number } | null;
+  /** False when the lesson went on to the ayah without having heard the word. */
+  targetHeard?: boolean;
   /** Whether a trusted recording of that word exists — see #51. Never synthesised. */
   canHearWord?: boolean;
   /** Whether the reciter's ayah can be played. */
@@ -320,7 +322,7 @@ export function describeTutorView(view: TutorSessionView): TutorView {
   const targetUnresolved = view.state === "correction" || view.state === "hint";
   const targetTone: TutorView["targetTone"] = targetUnresolved
     ? "attention"
-    : view.state === "word-recognised" || view.state === "recite-ayah" || view.state === "complete"
+    : view.state === "word-recognised" || (view.state === "recite-ayah" && view.targetHeard !== false) || view.state === "complete"
       ? "resolved"
       : "neutral";
 

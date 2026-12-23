@@ -1437,6 +1437,67 @@ describe("a server that asks the learner to wait", () => {
   });
 });
 
+/* ------ Phone test, 23 Dec: one word asked for over and over, never made out */
+
+describe("the word is taught, and saying it alone is never made out", () => {
+  const spoke = (key: keyof typeof en.strings) => normalizeForSpeech(en.strings[key]!);
+  const listening = () => inState("learner-listening")() || inState("learner-speaking")();
+
+  async function say(transcript: string) {
+    transcripts = [transcript, transcript, transcript];
+    const before = callsTo("recitation.evaluateWithTutor").length;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await until(() => callsTo("recitation.evaluateWithTutor").length > before);
+    await settle(8);
+    await until(listening);
+  }
+
+  it("plays the word again, then asks for the ayah, and takes the ayah", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // لله is heard a letter out and رَبِّ is not there at all.
+    await say("الحمد للله العالمين");
+    expect(container.querySelector(".tutor-target")?.textContent).toContain(TARGET);
+
+    const unclear = "لا أعرف ماذا أفعل";
+    await say(unclear);
+    const beforeSecond = played.length;
+    await say(unclear);
+    expect(played.slice(beforeSecond)).toContain(WORD_AUDIO_URL);
+    expect(spokenText).toContain(spoke("handsfree.listenToTheWord"));
+
+    await say(unclear);
+    expect(spokenText).toContain(spoke("tutor.reciteFullAyah"));
+    expect(text()).toContain(en.strings["tutor.reciteFullAyah"]!);
+    // Moving on is not hearing it: no such sentence, and no tick on the word.
+    expect(spokenText).not.toContain(spoke("tutor.wordRecognised"));
+    expect(container.querySelector(".tutor-target.is-resolved")).toBeNull();
+    expect(text()).not.toContain(en.strings["feedback.focusedUnclearNext"]!);
+    expect(container.querySelector(".study-index")?.textContent).toBe("02");
+
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => container.querySelector(".study-index")?.textContent === "03")).toBe(true);
+  }, 20_000);
+
+  it("ends hands-free too when the server has ended the lesson", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // A Finish this page does not know of, as from another tab.
+    const caller = callerRef.current!;
+    const event = { type: "intent", intent: "stop" } as const;
+    const current = await caller.tutor.turn({ session: { sessionId: openedSessionId(), revision: 0 }, event });
+    if (current.status === "stale") {
+      await caller.tutor.turn({ session: { sessionId: openedSessionId(), revision: current.session.revision }, event });
+    }
+    await say("الحمد لله العالمين");
+    expect(await until(() => container.querySelector(".handsfree-begin") !== null)).toBe(true);
+    expect(tracks.every((track) => track.stopped)).toBe(true);
+  }, 20_000);
+});
+
 /* ------------- Phone test, 22 Dec: 1:2 without its last word, then a pause */
 
 describe("the last word is missing, and the learner comes back for it", () => {

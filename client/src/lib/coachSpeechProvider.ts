@@ -415,6 +415,22 @@ function recordDiagnostic(d: NeuralDiagnostic): void {
   }
 }
 
+/** How far a sentence got through Web Audio, for the diagnostic. */
+type WebAudioProgress = { stage: "decoding" | "playing"; failure: string | null };
+
+const WEB_AUDIO_WAKE_MS = 300;
+const WEB_AUDIO_WATCH_MS = 250;
+const WEB_AUDIO_STALL_MS = 1_000;
+const WEB_AUDIO_END_GRACE_S = 0.5;
+
+/** Older iPhones answer `decodeAudioData` through callbacks and return nothing. */
+function decodeAudio(ctx: AudioContext, bytes: ArrayBuffer): Promise<AudioBuffer> {
+  return new Promise((resolve, reject) => {
+    const decoding = ctx.decodeAudioData(bytes, resolve, (error) => reject(error ?? new Error("decode"))) as Promise<AudioBuffer> | undefined;
+    decoding?.then(resolve, reject);
+  });
+}
+
 /** The endpoint's own short code for why it did not answer with audio. */
 async function refusalReason(response: Response): Promise<string | null> {
   try {
@@ -580,20 +596,43 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
       const blob = await response.blob();
       if (stale()) return cancelled();
       diag.blobSize = blob.size;
+      await this.wakeContext();
+      if (stale()) return cancelled();
+      if (this.audioCtx) diag.audioCtxState = this.audioCtx.state;
       // Web Audio when unlocked: no per-play gesture needed. Otherwise the
       // <audio> element path, which the autoplay policy may reject outside
       // a user gesture (hands-free mode) — the composite then falls through
       // to the browser voice.
       if (this.audioCtx && this.audioCtx.state === "running") {
         diag.playbackPath = "web-audio";
-        diag.audioCtxState = this.audioCtx.state;
-        const outcome = await this.speakViaWebAudio(blob, request, events, stale);
-        diag.outcome = outcome.spoken ? "web-audio-spoken" : `web-audio-failed-${outcome.reason ?? "unknown"}`;
+        const progress: WebAudioProgress = { stage: "decoding", failure: null };
+        const began = Date.now();
+        const outcome = await this.speakViaWebAudio(blob, request, events, stale, progress);
+        if (this.audioCtx) diag.audioCtxState = this.audioCtx.state;
+        // Stopped from outside: Finish, Pause, a newer turn, or the lesson's own
+        // time limit. Not a fault in the audio, and not to be reported as one.
+        if (!outcome.spoken && stale()) {
+          diag.error = `stopped while ${progress.stage}, after ${Date.now() - began} ms`;
+          return cancelled();
+        }
+        if (outcome.spoken) {
+          diag.outcome = "web-audio-spoken";
+          recordDiagnostic(diag);
+          return outcome;
+        }
+        // The same audio, the other way of playing it, before giving the line to
+        // the phone's own voice: on an iPhone that one can mute the microphone.
+        diag.error = progress.failure;
+        diag.playbackPath = "element";
+        const retried = await this.speakViaElement(blob, request, events, stale);
+        if (!retried.spoken && stale()) return cancelled();
+        diag.outcome = retried.spoken ? "element-spoken-after-web-audio-failed" : "web-audio-and-element-failed";
         recordDiagnostic(diag);
-        return outcome;
+        return retried;
       }
       diag.playbackPath = "element";
       const outcome = await this.speakViaElement(blob, request, events, stale);
+      if (!outcome.spoken && stale()) return cancelled();
       diag.outcome = outcome.spoken ? "element-spoken" : `element-failed-${outcome.reason ?? "unknown"}`;
       recordDiagnostic(diag);
       return outcome;
@@ -609,17 +648,35 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
     }
   }
 
+  /** Give an audio graph the phone has put to sleep a moment to start again. */
+  private async wakeContext(): Promise<void> {
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state === "running") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        ctx.resume(),
+        new Promise((resolve) => { timer = setTimeout(resolve, WEB_AUDIO_WAKE_MS); }),
+      ]);
+    } catch { /* the <audio> element path is next */ } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private speakViaWebAudio(
     blob: Blob,
     request: CoachSpeechRequest,
     events: CoachSpeechEvents | undefined,
     stale: () => boolean,
+    progress: WebAudioProgress,
   ): Promise<CoachSpeechOutcome> {
     const ctx = this.audioCtx;
     if (!ctx || stale()) return Promise.resolve({ spoken: false, reason: "provider-unavailable" });
     return new Promise<CoachSpeechOutcome>((resolve) => {
       this.pending.add(resolve);
+      let watch: ReturnType<typeof setInterval> | undefined;
       const settle = (outcome: CoachSpeechOutcome) => {
+        clearInterval(watch);
         if (!this.pending.delete(resolve)) return;
         this.pending.clear();
         if (this.webSource) {
@@ -635,7 +692,7 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
       void (async () => {
         try {
           const arrayBuffer = await blob.arrayBuffer();
-          const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+          const audioBuffer = await decodeAudio(ctx, arrayBuffer);
           if (!this.pending.has(resolve)) return;
           // Checked before start, not after: a decode that finishes after the
           // plan was superseded must not begin sounding at all.
@@ -652,8 +709,35 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
             settle({ spoken: true, voiceLang: request.language });
           };
           source.start();
-        } catch {
-          events?.onUtteranceEnd?.("error");
+          progress.stage = "playing";
+          // A phone can stop the graph under a sentence, and then `onended`
+          // never comes. The graph's own clock says whether it is playing.
+          const startedAt = ctx.currentTime;
+          let last = startedAt;
+          let stoodStillMs = 0;
+          watch = setInterval(() => {
+            if (!this.pending.has(resolve)) { clearInterval(watch); return; }
+            const now = ctx.currentTime;
+            if (typeof now !== "number" || typeof audioBuffer.duration !== "number") return;
+            stoodStillMs = now > last ? 0 : stoodStillMs + WEB_AUDIO_WATCH_MS;
+            last = now;
+            const played = now - startedAt;
+            const finished = played >= audioBuffer.duration + WEB_AUDIO_END_GRACE_S;
+            if (stoodStillMs > 0 && ctx.state !== "running") void Promise.resolve(ctx.resume()).catch(() => {});
+            if (!finished && stoodStillMs < WEB_AUDIO_STALL_MS) return;
+            source.onended = null;
+            try { source.stop(); } catch { /* already stopped */ }
+            // Mostly heard: repeating the sentence from its start is worse.
+            if (finished || played >= audioBuffer.duration / 2) {
+              events?.onUtteranceEnd?.("end");
+              settle({ spoken: true, voiceLang: request.language });
+              return;
+            }
+            progress.failure = `web audio stood still (${ctx.state})`;
+            settle({ spoken: false, reason: "provider-unavailable" });
+          }, WEB_AUDIO_WATCH_MS);
+        } catch (error) {
+          progress.failure = `web audio failed while ${progress.stage}: ${error instanceof Error ? error.name : "unknown"}`;
           settle({ spoken: false, reason: "provider-unavailable" });
         }
       })();

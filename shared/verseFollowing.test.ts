@@ -519,6 +519,21 @@ describe("followRecitation — a skipped word before a last word heard almost ri
       expect(recite(transcript)).toMatchObject(names(3));
     });
 
+  // Phone test, 23 Dec: the teacher taught نَعْبُدُ, which had been said.
+  it.each([
+    "إياك نعبدو نستعين", "إياك نعبود نستعين", "إياك نعبده نستعين", "إياك نعبدو ونستعين", "إياك أعبد نستعين",
+  ])("names وَإِيَّاكَ although the word before it was heard differently: %s", (transcript) => {
+    expect(recite(transcript)).toMatchObject(names(3));
+  });
+
+  it.each([
+    ["the word before it is a different word altogether", "إياك قالوا نستعين"],
+    ["that word was left out as well", "إياك نستعين"],
+    ["nothing was left out", "إياك نعبدو وإياك نستعين"],
+  ])("still names نَعْبُدُ when %s", (_why, transcript) => {
+    expect(recite(transcript)).toMatchObject(names(2));
+  });
+
   it.each(["إياك نعبد نفتعي", "إياك نعبد نتاعي", "إياك نعبد"])(
     "asks for the rest once, then teaches the word: %s", (transcript) => {
       const first = recite(transcript);
@@ -539,7 +554,7 @@ describe("followRecitation — a skipped word before a last word heard almost ri
   });
 
   it("never accepts 1:5 without the word, whatever else was heard and however often", () => {
-    const heard = ["إياك", "نعبد", "نستعين", "ونستعين", "نستعيد"];
+    const heard = ["إياك", "نعبد", "نعبدو", "نستعين", "ونستعين", "نستعيد"];
     const sequences: string[][] = [];
     const extend = (words: string[]) => {
       if (words.length) sequences.push(words);

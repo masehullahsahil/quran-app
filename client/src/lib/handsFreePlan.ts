@@ -221,7 +221,10 @@ export function handsFreePlanFor(input: HandsFreePlanInput): HandsFreePlan {
     // The correction, in full. This is the sequence the whole feature is for.
     case "play-target-word": {
       if (!input.onScreen) return { key, steps: [], resume: scope, terminal: false };
-      steps.push(coach("tutor.wordMissed"));
+      // Played again because the word alone was not made out: that is not a
+      // second missed word, so it is not announced as one.
+      const again = action.reason === "target-not-recognised" || action.reason === "recitation-uncertain";
+      steps.push(coach(again ? "handsfree.listenToTheWord" : "tutor.wordMissed"));
       if (input.canPlayWord) {
         steps.push({ kind: "qari-word" });
       } else if (input.canPlayAyah) {
