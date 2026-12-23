@@ -41,7 +41,11 @@ export type ShadowRow = {
   /** Tilawa numbers this ayah's words differently, so its answer is not used. */
   abstained: boolean;
   /** Letter and tajweed evidence. Null when it was not asked for, or the ayah is not compared. */
-  rules: { notes: RuleNote[]; sites: RuleSites; fromWord: number; throughWord: number } | null;
+  rules: {
+    notes: RuleNote[]; sites: RuleSites; fromWord: number; throughWord: number;
+    /** The word the take ended on. Null when Tilawa had lost its place, so the reciter may have gone on. */
+    stoppedOn: number | null;
+  } | null;
   /** Time spent computing over length of audio. Above 1 cannot keep up. */
   computeRatio: number | null;
   plan: TakePlan | null;
@@ -51,6 +55,7 @@ export const NO_VERDICT: ShadowVerdict = { kind: "none", wordIndex: null, mistak
 
 export const ruleEvidence = (turn: ShadowTurn): ShadowRow["rules"] => (turn.abstained || !turn.ruleSites ? null : {
   notes: turn.ruleNotes, sites: turn.ruleSites, fromWord: turn.fromWord, throughWord: turn.heardThroughWordIndex,
+  stoppedOn: turn.recognitionState === "uncertain" ? null : turn.heardThroughWordIndex,
 });
 
 export function tilawaVerdict(turn: ShadowTurn, endedAtMs: number): ShadowVerdict {

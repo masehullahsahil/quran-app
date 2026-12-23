@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { RULES, ruleCheck, ruleSites, scoreRules, type ReferenceAyah, type Rule, type RuleNote, type RuleSites } from "./ruleEvidence";
-import { NO_VERDICT, scoreTakes, type ShadowRow, type ShadowVerdict, type TakePlan } from "./shadowComparison";
+import { NO_VERDICT, ruleEvidence, scoreTakes, type ShadowRow, type ShadowVerdict, type TakePlan } from "./shadowComparison";
+import { applyTilawaEvent, startShadowTurn } from "./tilawaAdapter";
 
 const reference = JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@tilawa/core/assets/ref-v3.json"), "utf8")) as {
   ayahs: (ReferenceAyah & { s: number; a: number; w: string[] })[];
@@ -15,7 +16,7 @@ const note = (rule: Rule, wordIndex: number, patch: Partial<RuleNote> = {}): Rul
 const completed: ShadowVerdict = { ...NO_VERDICT, kind: "completed", atMs: 1 };
 const row = (plan: TakePlan | null, notes: RuleNote[], patch: Partial<NonNullable<ShadowRow["rules"]>> = {}): ShadowRow => ({
   turnId: "t", surah: 112, ayah: 1, totalWords: 4, current: completed, tilawa: completed, abstained: false, computeRatio: null, plan,
-  rules: { notes, sites: { ...none, qalqalah: [2, 4], ghunnah: [3] }, fromWord: 1, throughWord: 4, ...patch },
+  rules: { notes, sites: { ...none, qalqalah: [2, 4], ghunnah: [3] }, fromWord: 1, throughWord: 4, stoppedOn: patch.throughWord ?? 4, ...patch },
 });
 
 describe("where a rule can be checked", () => {
@@ -103,12 +104,26 @@ describe("scoring by rule", () => {
     // Read straight through: word 2 was never checked, so it must not count as a clean pass.
     expect(madd(row({ kind: "clean" }, [], { sites }))).toMatchObject({ cleanWords: 1, cleanFlagged: 0 });
     expect(madd(row({ kind: "clean" }, [], { sites, throughWord: 2 }))).toMatchObject({ cleanWords: 1, cleanFlagged: 0 });
+    // Neither is proof of a stop: another rule confirmed there, or Tilawa losing its place after it.
+    expect(madd(row({ kind: "clean" }, [note("vowels", 2)], { sites, throughWord: 1 }))).toMatchObject({ cleanWords: 0 });
+    expect(madd(row({ kind: "clean" }, [], { sites, throughWord: 2, stoppedOn: null }))).toMatchObject({ cleanWords: 0 });
+    // Nor is the word the follower ended on, when a later one was confirmed.
+    expect(madd(row({ kind: "clean" }, [note("vowels", 3)], { sites, throughWord: 2 }))).toMatchObject({ cleanWords: 0 });
     // A flag there is proof it was checked, and must not be lost.
     expect(madd(row({ kind: "clean" }, [note("madd", 2)], { sites }))).toMatchObject({ cleanWords: 2, cleanFlagged: 1 });
     expect(madd(row(planted("madd", 2), [note("madd", 2)], { sites }), row(planted("madd", 2), [], { sites })))
       .toMatchObject({ planted: 2, caught: 1 });
     // Only madd changes at a stop.
     expect(scoreRules([row(planted("vowels", 2), [], { sites })]).vowels.planted).toBe(0);
+  });
+
+  it("knows the take stopped on a word only while Tilawa still had its place", () => {
+    const at = (state: "locked" | "lost", word: number) =>
+      ({ type: "position", state, timeMs: 1, word: { surah: 1, ayah: 2, word } }) as const;
+    const turn = { ...startShadowTurn({ surah: 1, ayah: 2, totalWords: 4, fromWord: 1, tilawaWords: 4 }), ruleSites: none };
+    const followed = applyTilawaEvent(turn, at("locked", 2));
+    expect(ruleEvidence(followed)).toMatchObject({ throughWord: 2, stoppedOn: 2 });
+    expect(ruleEvidence(applyTilawaEvent(followed, at("lost", 2)))).toMatchObject({ throughWord: 2, stoppedOn: null });
   });
 
   it("keeps rule takes out of the 16 word-following takes", () => {

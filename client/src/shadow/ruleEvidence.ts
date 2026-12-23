@@ -146,7 +146,7 @@ export function scoreRules(rows: readonly ShadowRow[]): Record<Rule, RuleScore> 
 
     // Where madd needs a stop, count the word the take ended on and any Tilawa answered for. A pause it said
     // nothing about cannot be seen, so its false flags may look a little worse here than they are.
-    const stoppedAt = (wordIndex: number) => wordIndex === reached
+    const stoppedAt = (wordIndex: number) => (wordIndex === rules.stoppedOn && wordIndex === reached)
       || rules.notes.some((note) => note.rule === "madd" && note.wordIndex === wordIndex);
     const checked = (rule: Rule) => (rule === "madd"
       ? [...rules.sites.madd, ...rules.sites.maddIfStopped.filter(stoppedAt)]
