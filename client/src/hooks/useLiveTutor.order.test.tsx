@@ -90,8 +90,39 @@ it("stops being busy when a request hangs, so a lost Carry on can be asked again
   expect(tutor.reference?.revision).toBe(2);
 });
 
-it("ignores a late `lost` about a lesson that has been replaced", async () => {
+it("opens another lesson on Start after Finish, without waiting for the Finish", async () => {
   act(() => tutor.sendIntent("stop"));
+  let started: Promise<unknown> = Promise.resolve();
+  act(() => { started = tutor.startLesson(); });
+  await wait(0);
+  // The Finish is still out; the new lesson has already been asked to start.
+  expect(sent.map((turn) => [turn.event.intent, turn.session.sessionId])).toEqual([["stop", "s"], ["start", "replacement"]]);
+  sent[1].answer({ status: "updated", session: session(2, "replacement"), action: {} });
+  await act(async () => { await started; });
+
+  // The old lesson's answers, whatever they say, are about the old lesson.
+  sent[0].answer({ status: "updated", session: { ...session(9), phase: "stopped" }, action: {} });
+  await wait(0);
+  expect(tutor.reference).toEqual({ sessionId: "replacement", revision: 2 });
+  expect(tutor.busy).toBe(false);
+});
+
+it("does not let a Finish that waited its turn end the lesson started after it", async () => {
+  act(() => tutor.sendIntent("hint"));
+  act(() => tutor.sendIntent("stop"));
+  let started: Promise<unknown> = Promise.resolve();
+  act(() => { started = tutor.startLesson(); });
+  await wait(0);
+  sent[1].answer({ status: "updated", session: session(2, "replacement"), action: {} });
+  await act(async () => { await started; });
+  sent[0].answer({ status: "updated", session: session(2), action: {} });
+  await wait(5_000);
+  expect(intents()).toEqual(["hint", "start"]);
+  expect(tutor.reference).toEqual({ sessionId: "replacement", revision: 2 });
+});
+
+it("ignores a late `lost` about a lesson that has been replaced", async () => {
+  act(() => tutor.sendIntent("pause"));
   await wait(4_500);
   let started: Promise<unknown> = Promise.resolve();
   act(() => { started = tutor.startLesson(); });

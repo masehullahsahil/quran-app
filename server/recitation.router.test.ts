@@ -1093,6 +1093,16 @@ describe("recitation.evaluateWithTutor", () => {
       expect((await recite("ayah")).tutor.session).toMatchObject({ ayah: 6, lastCompletedAyah: 5, activeCorrection: null });
     });
 
+    /* Phone retest, 23 Dec, at 453d0a6: "couldn't match", and no word named.
+       The opening word garbled was enough to hide the omission. */
+    it.each(["هياك نعبد نستعين", "فياك نعبد نستعين", "8-إياك نعبدنا استعين", "نعبد نستعين"])(
+      "names the omitted word when the opening word was not made out: %s", async (heard) => {
+        const recite = await lesson("203.0.113.94", [heard, WHOLE]);
+        const { tutor } = await recite("ayah");
+        expect(tutor.action).toMatchObject({ kind: "play-target-word", targetWordIndex: 3, canAdvance: false });
+        expect(tutor.session).toMatchObject({ ayah: 5, lastCompletedAyah: null });
+      });
+
     it("does not take the omitted word on its own for the ayah after moving on", async () => {
       const recite = await lesson("203.0.113.93", [SKIPPED, "نعمودو", "نعمودو", "نعمودو", "وإياك", "وإياك نستعين"]);
       await recite("ayah");

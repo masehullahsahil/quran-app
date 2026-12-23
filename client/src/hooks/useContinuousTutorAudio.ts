@@ -219,6 +219,12 @@ export type MicrophoneDiagnostic = {
   track: "live" | "muted" | "ended" | "none";
   /** How long the open turn has carried no signal at all; null when unknown. */
   flatMs: number | null;
+  /** The loudest moment of the turn, and the level that counts as speech. */
+  peak: number;
+  needed: number;
+  /** What the page believes it is doing, and the turn it has open. */
+  state: TutorAudioState;
+  turn: TutorTurnScope | null;
   /** How many times the microphone has been asked for again. */
   reopened: number;
   /** Why it was asked for the last time. */
@@ -340,6 +346,10 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
    * room is quiet, so flat is not a fault here and is not acted on again.
    */
   const flatIsQuietRef = useRef(false);
+  /** Whether this session's microphone has ever carried anything at all. */
+  const signalSeenRef = useRef(false);
+  /** Given up on: the learner's next press asks for the microphone afresh. */
+  const givenUpRef = useRef(false);
   const reopeningRef = useRef(false);
   /** Bumped when the microphone is let go, so a late grant is handed back. */
   const microphoneRunRef = useRef(0);
@@ -615,6 +625,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       // A restart on the kept microphone is a new lesson: nothing the old
       // one played is a tail for it.
       forgetPlayback();
+      orchestratorHoldRef.current = null;
       activeRef.current = true;
       setActive(true);
       // A session-loss recovery deliberately keeps the microphone stream open
@@ -651,6 +662,10 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     reopensRef.current = 0;
     flatReopenedRef.current = false;
     flatIsQuietRef.current = false;
+    signalSeenRef.current = false;
+    givenUpRef.current = false;
+    // A sentence cut off by Finish must not hold the next lesson's microphone.
+    orchestratorHoldRef.current = null;
     if (!vadRef.current.attach(stream)) {
       // The stream is real but nothing can analyse it. Hand the microphone back
       // rather than holding a device for a feature that cannot run.
@@ -676,7 +691,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     if (track?.muted === true) return "track-muted";
     const { contextState, flatMs } = vadRef.current.input();
     if (contextState !== null && contextState !== "running") return "context-stopped";
-    if (openTurnRef.current && flatMs !== null && flatMs >= HANDS_FREE_TIMING.flatInputMs && !flatReopenedRef.current) return "no-signal";
+    if (openTurnRef.current && flatMs !== null && flatMs >= HANDS_FREE_TIMING.flatInputMs && (!flatReopenedRef.current || !signalSeenRef.current)) return "no-signal";
     return null;
   }, []);
 
@@ -703,6 +718,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     /** The learner's own press can reopen it where the page may not. */
     const handBack = () => {
       pendingScopeRef.current = null;
+      givenUpRef.current = true;
       if (stateRef.current === "waiting") applyState("paused");
     };
     if (reopensRef.current > MAX_INPUT_REOPENS) { handBack(); return; }
@@ -746,9 +762,11 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     if (fault === null) {
       deafMsRef.current = 0;
       if (openTurnRef.current) {
-        hearingMsRef.current += HANDS_FREE_TIMING.inputCheckMs;
-        if (hearingMsRef.current >= INPUT_STEADY_MS) reopensRef.current = 0;
         const { flatMs } = vadRef.current.input();
+        // Working means carrying a signal, not merely reporting no fault yet.
+        if (flatMs === 0) signalSeenRef.current = true;
+        hearingMsRef.current += HANDS_FREE_TIMING.inputCheckMs;
+        if (hearingMsRef.current >= INPUT_STEADY_MS && (flatMs === null || signalSeenRef.current)) reopensRef.current = 0;
         if (flatReopenedRef.current && flatMs !== null && flatMs >= HANDS_FREE_TIMING.flatInputMs) flatIsQuietRef.current = true;
       }
       const wanted = pendingScopeRef.current;
@@ -1026,7 +1044,10 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     flatReopenedRef.current = false;
     vadRef.current.wake();
     const fault = inputFault();
+    const givenUp = givenUpRef.current;
+    givenUpRef.current = false;
     if (fault === "track-ended" || fault === "track-muted") void reopenMicrophone(fault);
+    else if (givenUp) void reopenMicrophone(diagnosticRef.current.lastFault ?? "no-signal");
   }, [applyState, inputFault, reopenMicrophone]);
 
   const stop = useCallback(() => {
@@ -1065,6 +1086,8 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       ...vadRef.current.input(),
       track: !track ? "none" : track.readyState === "ended" ? "ended" : track.muted ? "muted" : "live",
       ...diagnosticRef.current,
+      state: stateRef.current,
+      turn: openTurnRef.current?.scope ?? null,
     };
   }, []);
 

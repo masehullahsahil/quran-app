@@ -4,8 +4,9 @@
  * It shows what the review response already sent to this browser; nothing here
  * decides anything. Attempts live in React state only, so a reload clears them,
  * and they must never be logged, stored or sent. Shown only with the diagnostics
- * flag on and an admin signed in. Labels are English because staff read them,
- * learners do not.
+ * flag on and an admin signed in, or on a Preview deployment, where phone tests
+ * are done and nobody but the team can sign in. Labels are English because staff
+ * read them, learners do not.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AlignedWord, VerseFollowingResult } from "@shared/verseFollowing";
@@ -18,6 +19,11 @@ export function transcriptDiagnosticsAllowed(flag: string | undefined, role: str
   return flag === "1" && role === "admin";
 }
 
+/** Set by the build, for a Preview deployment only. See vite.config.ts. */
+export function previewDiagnosticsOn(): boolean {
+  return import.meta.env.VITE_PREVIEW_DIAGNOSTICS === "1";
+}
+
 export type DiagnosticAttempt = {
   surah: number;
   ayah: number;
@@ -28,6 +34,8 @@ export type DiagnosticAttempt = {
   /** Why the place moved or stayed. */
   reason: VerseFollowingResult["reason"];
   evidence: VerseFollowingResult["evidence"];
+  /** The word the tutor was told to teach, if any. */
+  taughtWord?: number | null;
   /** Present for a one-word turn, where the word's own verdict decides. */
   focusedWord: FocusedWordResult | null;
 };
@@ -63,6 +71,22 @@ export function useTranscriptDiagnostics(viewerId: number | null) {
   }, [access]);
 
   return { attempts: access && held.access === access ? held.attempts : [], record };
+}
+
+/** The last turns, short enough to be read in one phone screenshot. */
+export function TranscriptLines({ attempts }: { attempts: NumberedAttempt[] }) {
+  return (
+    <div data-testid="transcript-lines">
+      {attempts.length === 0 && <div>Heard: nothing sent yet</div>}
+      {attempts.slice(0, 3).map((attempt) => (
+        <div key={attempt.number}>
+          #{attempt.number} {attempt.surah}:{attempt.ayah} {attempt.scope}: <bdi lang="ar">{attempt.transcript || "(empty)"}</bdi>
+          {" → "}{attempt.focusedWord ? attempt.focusedWord.reason : attempt.reason}
+          {attempt.taughtWord ? `, word ${attempt.taughtWord}` : ""}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function TranscriptDiagnostics({ attempts }: { attempts: NumberedAttempt[] }) {

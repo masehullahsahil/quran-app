@@ -280,3 +280,21 @@ describe("assessRecitationTranscript", () => {
     });
   });
 });
+
+describe("an ayah number the transcriber joined to a word", () => {
+  const AYAH = "إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ";
+  const statuses = (transcript: string) => assessRecitationTranscript(AYAH, transcript).expectedWords.map((word) => word.status);
+
+  it.each(["8-إياك نعبد وإياك نستعين", "٥-إياك نعبد وإياك نستعين", "5إياك نعبد وإياك نستعين", "إياك نعبد وإياك نستعين5"])(
+    "reads the word as it was heard: %s", (transcript) => {
+      expect(statuses(transcript)).toEqual(["matched", "matched", "matched", "matched"]);
+    });
+
+  it("turns no wrong or missing word into the right one", () => {
+    expect(statuses("8-هياك نعبد وإياك نستعين")[0]).toBe("review");
+    expect(statuses("8- نعبد وإياك نستعين")[0]).not.toBe("matched");
+    expect(statuses("8-إياك نعبد نستعين")[2]).toBe("missing");
+    // Letters around a number stay two halves of what was written, not a word.
+    expect(statuses("إيا8ك نعبد وإياك نستعين")[0]).toBe("review");
+  });
+});

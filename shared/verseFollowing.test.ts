@@ -583,3 +583,33 @@ describe("followRecitation — a skipped word before a last word heard almost ri
     expect(pause(toVerseFollowingPosition(first)).reason).toBe("partial_progress");
   });
 });
+
+/* Phone retest, 23 Dec: 1:5 without وَإِيَّاكَ ended in "couldn't match". */
+describe("followRecitation — a skipped word after an opening word that was not made out", () => {
+  const recite = (transcript: string, position = createVerseFollowingPosition(1, 5)) => followRecitation({
+    position, totalAyahs: 7,
+    alignment: assessRecitationTranscript("إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ", transcript),
+    previousAyahAlignment: assessRecitationTranscript("مَـٰلِكِ يَوْمِ ٱلدِّينِ", transcript),
+    nextAyahAlignment: assessRecitationTranscript("ٱهْدِنَا ٱلصِّرَٰطَ ٱلْمُسْتَقِيمَ", transcript),
+  });
+
+  it.each(["هياك نعبد نستعين", "فياك نعبد نستعين", "بياك نعبود نستعين", "8-إياك نعبدنا استعين", "نعبد نستعين"])(
+    "names the skipped word, never the opening one: %s", (transcript) => {
+      expect(recite(transcript)).toMatchObject({
+        shouldAdvance: false, lastCompletedAyah: null, reason: "mistake_to_correct", correctionFocus: { wordIndex: 3 },
+      });
+    });
+
+  it("names it again on a second try from there", () => {
+    const held = toVerseFollowingPosition(recite("هياك نعبد نستعين"));
+    expect(recite("هياك نعبد نستعين", held)).toMatchObject({ shouldAdvance: false, correctionFocus: { wordIndex: 3 } });
+  });
+
+  it.each(["هياك نعبد وإياك نستعين", "نعبد وإياك نستعين"])("accuses nobody when nothing later was skipped: %s", (transcript) => {
+    expect(recite(transcript)).toMatchObject({ shouldAdvance: false, correctionFocus: null });
+  });
+
+  it.each(["قالوا نعم", "إياكنعبدنستعين", "مالك يوم الدين إياك نعبد نستعين"])("still names nothing without the evidence: %s", (transcript) => {
+    expect(recite(transcript).correctionFocus).toBeNull();
+  });
+});

@@ -614,6 +614,20 @@ describe("neural provider when Web Audio does not play the sentence", () => {
     });
   });
 
+  it("closes the audio graph when the lesson ends, and opens another on the next press", async () => {
+    const close = vi.fn(async () => {});
+    const { provider, source, ctx } = rig({ close } as never);
+    provider.releaseAudio();
+    expect(close).toHaveBeenCalledTimes(1);
+    ctx.state = "running";
+    provider.unlockAudio();
+    expect(AudioContext).toHaveBeenCalledTimes(2);
+    const pending = provider.speak(request);
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+    source.onended?.();
+    expect((await pending).spoken).toBe(true);
+  });
+
   it("understands an iPhone that answers the decoding through callbacks only", async () => {
     const { provider, source } = rig({
       decodeAudioData: (_bytes: ArrayBuffer, done: (buffer: unknown) => void) => { setTimeout(() => done({ duration: 2 }), 1); },

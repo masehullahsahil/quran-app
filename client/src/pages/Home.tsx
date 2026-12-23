@@ -64,6 +64,8 @@ import {
   TranscriptDiagnostics,
   transcriptDiagnosticsAllowed,
   useTranscriptDiagnostics,
+  TranscriptLines,
+  previewDiagnosticsOn,
 } from "@/components/TranscriptDiagnostics";
 import { LiveTutorPanel } from "@/components/LiveTutorPanel";
 import { useLiveTutor } from "@/hooks/useLiveTutor";
@@ -326,26 +328,32 @@ function reviewFitsAyah(review: RecitationFeedback, arabic: string): boolean {
  * Shows what happened on the last neural speech attempt in plain language.
  * Remove once the neural voice is confirmed working.
  */
-function NeuralVoiceDiagnosticBadge({ microphone }: { microphone: () => MicrophoneDiagnostic }) {
+function NeuralVoiceDiagnosticBadge({ microphone, lesson, attempts }: {
+  microphone: () => MicrophoneDiagnostic;
+  /** Preview deployments only: the lesson's phase and what was heard. */
+  lesson: string | null;
+  attempts: React.ComponentProps<typeof TranscriptLines>["attempts"];
+}) {
   const [diag, setDiag] = React.useState<NeuralDiagnostic | null>(null);
   const [mic, setMic] = React.useState<MicrophoneDiagnostic | null>(null);
   const microphoneRef = React.useRef(microphone);
   microphoneRef.current = microphone;
   const [visible, setVisible] = React.useState(true);
+  const onPreview = lesson !== null;
 
   React.useEffect(() => {
     const interval = setInterval(() => {
       const current = getLastNeuralDiagnostic();
       setDiag((prev) => (current !== prev ? current : prev));
       // Device state only, on this screen only: is the microphone able to hear?
-      if (current) setMic(microphoneRef.current());
+      if (current || onPreview) setMic(microphoneRef.current());
     }, 500);
     return () => clearInterval(interval);
-  }, []);
+  }, [onPreview]);
 
-  if (!diag || !visible) return null;
+  if ((!diag && !onPreview) || !visible) return null;
 
-  const statusColor =
+  const statusColor = !diag ? "#ca8a04" :
     diag.outcome.includes("spoken") ? "#16a34a" : diag.outcome === "pending" ? "#ca8a04" : "#dc2626";
 
   return (
@@ -376,6 +384,7 @@ function NeuralVoiceDiagnosticBadge({ microphone }: { microphone: () => Micropho
           ×
         </button>
       </div>
+      {diag && <>
       <div>Key: {diag.messageKey}</div>
       <div>Language: {diag.language}</div>
       <div>Can speak: {diag.canSpeak ? "yes" : "NO"}</div>
@@ -388,16 +397,27 @@ function NeuralVoiceDiagnosticBadge({ microphone }: { microphone: () => Micropho
       <div>Playback: {diag.playbackPath ?? "—"}</div>
       <div style={{ color: statusColor, fontWeight: "bold", marginTop: 4 }}>Result: {diag.outcome}</div>
       {diag.error ? <div style={{ color: "#fca5a5" }}>Error: {diag.error}</div> : null}
+      </>}
       {mic ? (
         <div style={{ marginTop: 4 }}>
           Mic: {mic.track}, {mic.contextState ?? "no context"}
           {mic.flatMs !== null && mic.flatMs >= 1_000 ? `, no signal ${Math.round(mic.flatMs / 1_000)}s` : ""}
           <br />Mic reopened: {mic.reopened}{mic.lastFault ? ` (${mic.lastFault})` : ""}
+          <br />Turn: {mic.turn ?? "none"}, {mic.state}. Loudest {mic.peak.toFixed(3)}, needs {mic.needed.toFixed(3)}
+        </div>
+      ) : null}
+      {onPreview ? (
+        <div style={{ marginTop: 4 }}>
+          Lesson: {lesson}
+          <TranscriptLines attempts={attempts} />
         </div>
       ) : null}
     </div>
   );
 }
+
+/** How long Start may take before the learner is given the button back. */
+const START_LESSON_MAX_MS = 20_000;
 
 export default function Home() {
   const [view, setView] = useState<View>("read");
@@ -580,13 +600,18 @@ export default function Home() {
    * builds, or forwards the evidence in between.
    */
   const evaluateWithTutor = trpc.recitation.evaluateWithTutor.useMutation();
+  /** Between pressing Start and the lesson being open. */
+  const [handsFreeStarting, setHandsFreeStarting] = useState(false);
+  const handsFreeStartingRef = useRef(false);
   // Both paths look identical to the learner: a recording is being checked.
   const isCheckingRecitation = evaluateRecitation.isPending || evaluateWithTutor.isPending;
   const ingestRecitationChunk = trpc.recitation.ingestChunk.useMutation();
   const me = trpc.auth.me.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   // Staff only, page memory only. See TranscriptDiagnostics.
   const transcriptDiagnosticsOn = transcriptDiagnosticsAllowed(import.meta.env.VITE_RECITATION_DIAGNOSTICS, me.data?.role);
-  const transcriptDiagnostics = useTranscriptDiagnostics(transcriptDiagnosticsOn ? me.data?.id ?? null : null);
+  const transcriptDiagnostics = useTranscriptDiagnostics(
+    transcriptDiagnosticsOn ? me.data?.id ?? null : previewDiagnosticsOn() ? me.data?.id ?? 0 : null,
+  );
   const syncProgress = trpc.learner.syncProgress.useMutation();
   const syncQaidaProgress = trpc.learner.syncQaidaProgress.useMutation();
   const recordMemorizationAttempt = trpc.learner.recordMemorizationAttempt.useMutation();
@@ -1281,6 +1306,7 @@ export default function Home() {
         extraWords: review.extraWords,
         reason: review.verseFollowing.reason,
         evidence: review.verseFollowing.evidence,
+        taughtWord: review.verseFollowing.correctionFocus?.wordIndex ?? null,
         focusedWord: review.focusedWordResult,
       });
       setCorrectionSession(review.correctionSession);
@@ -1710,7 +1736,7 @@ export default function Home() {
           canHearWord: Boolean(focusWordAudio),
           canHearAyah: !audioUnavailable,
           isRecording,
-          isChecking: isCheckingRecitation,
+          isChecking: isCheckingRecitation || handsFreeStarting,
           // What the learner is actually looking at. When the lesson has moved
           // and the page has not yet followed, the tutor says nothing about a
           // word rather than pointing at the wrong ayah (#50).
@@ -2100,7 +2126,7 @@ export default function Home() {
    * retries the intent once — still one press — and only stores the final
    * outcome, so a repaired `lost` never unmounts the tutor panel mid-press.
    */
-  const startHandsFree = useCallback(async () => {
+  const openHandsFree = useCallback(async () => {
     // User gesture: unlock the neural teacher's Web Audio playback. Without
     // this, the browser's autoplay policy rejects the teacher's audio in
     // hands-free mode, where no click precedes the speech.
@@ -2110,7 +2136,13 @@ export default function Home() {
     // `startLesson` awaits the trusted handoff — the barrier above — and
     // repairs a `lost` from an expired session by re-opening the
     // lesson once, still within this press.
-    const handoff = await tutorRef.current.startLesson();
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const handoff = await Promise.race([
+      tutorRef.current.startLesson(),
+      // Start must come back if the server never answers.
+      new Promise<null>((resolve) => { late = setTimeout(() => resolve(null), START_LESSON_MAX_MS); }),
+    ]);
+    clearTimeout(late);
     if (!handoff || handoff.status === "lost") {
       // The lesson did not move, or is gone. Binding a stream now would name a
       // revision we cannot vouch for, so nothing starts: the microphone goes
@@ -2122,6 +2154,25 @@ export default function Home() {
     setReviewError(null);
     setHandsFreeOn(true);
   }, [playback, t]);
+  /** One press, one lesson: a second Start would replace the first one's. */
+  const startHandsFree = useCallback(async () => {
+    if (handsFreeStartingRef.current) return;
+    handsFreeStartingRef.current = true;
+    setHandsFreeStarting(true);
+    try {
+      await openHandsFree();
+    } finally {
+      handsFreeStartingRef.current = false;
+      setHandsFreeStarting(false);
+    }
+  }, [openHandsFree]);
+
+  const releaseCoachAudio = playback.releaseAudio;
+  const handsFreeRanRef = useRef(false);
+  useEffect(() => {
+    if (handsFreeRanRef.current && !handsFreeOn) releaseCoachAudio();
+    handsFreeRanRef.current = handsFreeOn;
+  }, [handsFreeOn, releaseCoachAudio]);
 
   const handsFreeOptions: HandsFreeOption[] = (() => {
     if (!handsFreeOn || !tutor.turn) return [];
@@ -2262,7 +2313,13 @@ export default function Home() {
 
   return (
     <div className="sanctuary-shell">
-      <NeuralVoiceDiagnosticBadge microphone={continuous.inputDiagnostic} />
+      <NeuralVoiceDiagnosticBadge
+        microphone={continuous.inputDiagnostic}
+        lesson={previewDiagnosticsOn()
+          ? `${handsFreeStarting ? "starting" : handsFreeOn ? "on" : "off"}, ${tutor.turn ? `${tutor.turn.session.phase} / ${tutor.turn.action.reason}` : tutor.status}${tutor.busy ? ", waiting for server" : ""}`
+          : null}
+        attempts={previewDiagnosticsOn() ? transcriptDiagnostics.attempts : []}
+      />
       <audio ref={audioRef} src={activeVerse?.audioUrl ?? undefined} preload="auto" onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={handleAudioEnded} onError={handleAudioError} />
       <aside className="app-rail" aria-label={t("nav.primaryLabel")}>
         <div className="rail-brand">
@@ -2447,6 +2504,7 @@ export default function Home() {
                 <HandsFreeTutor
                   supported={handsFreeSupported}
                   active={handsFreeOn && continuous.active}
+                  starting={handsFreeStarting}
                   state={continuous.state}
                   failure={continuous.failure}
                   line={playback.line}

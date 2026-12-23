@@ -157,7 +157,13 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
     setState((current) => (current.turn === null && current.status === "idle" ? current : { turn: null, status: "idle" }));
   }, []);
 
+  /** The lesson the learner pressed Finish on. Start opens another. */
+  const finished = useRef<string | null>(null);
+  /** The lesson being replaced: a late answer about it no longer matters. */
+  const replaced = useRef<string | null>(null);
+
   const remember = useCallback((handoff: TutorHandoff) => {
+    if (handoff.session && handoff.session.sessionId === replaced.current) return;
     if (handoff.status === "lost") {
       lostFor.current = openedFor.current;
       sessionRef.current = null;
@@ -288,6 +294,9 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
   const sendRaw = useCallback(
     async (event: PublicTutorEvent): Promise<TutorHandoff | null> => {
       const ahead = queue.current;
+      // What was pressed is about the lesson on screen when it was pressed. A
+      // Finish that waited its turn must not end the lesson started after it.
+      const about = sessionRef.current?.sessionId;
       let mine: Promise<TutorHandoff | null> | null = null;
       let stalled: ReturnType<typeof setTimeout> | undefined;
       let counted = true;
@@ -305,6 +314,7 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
           await Promise.race([ahead, new Promise((resolve) => { timer = setTimeout(resolve, TURN_QUEUE_MAX_WAIT_MS); })]);
           clearTimeout(timer);
         }
+        if (about !== undefined && sessionRef.current?.sessionId !== about) return null;
         const sent = (lastSent.current += 1);
         stalled = setTimeout(release, TURN_QUEUE_MAX_WAIT_MS);
         const answer = await sendOnce(event);
@@ -373,7 +383,10 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
     const key = `${current.surah}:${current.ayah}:${current.learnerLanguage}`;
     lostFor.current = null;
     openedFor.current = key;
+    replaced.current = sessionRef.current?.sessionId ?? null;
     sessionRef.current = null;
+    // Requests about the lesson being replaced do not hold up the new one.
+    queue.current = null;
     try {
       const next = await start.mutateAsync({
         mode: "guided-recitation",
@@ -405,6 +418,16 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
    */
   const startLesson = useCallback(async (): Promise<TutorHandoff | null> => {
     const event: PublicTutorEvent = { type: "intent", intent: "start" };
+    // Known to be over, so not asked. Asking first, and waiting for the Finish
+    // before it, was five requests in a row: on a phone, seconds of an open
+    // microphone and "Stopped for now", with nothing listening.
+    const held = sessionRef.current;
+    if (held && (held.sessionId === finished.current || held.phase === "stopped" || held.phase === "completed")) {
+      if (!await reopenSession()) return null;
+      const fresh = await sendRaw(event);
+      if (fresh) remember(fresh);
+      return fresh;
+    }
     const first = await sendRaw(event);
     // The server never restarts a finished lesson: it answers Start with "this
     // is over". Listening to that lesson would hear nothing, so another is
@@ -444,7 +467,10 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
     active: state.turn !== null,
     busy,
     reference: session ? { sessionId: session.sessionId, revision: session.revision } : null,
-    sendIntent: useCallback((intent: LearnerIntent) => { void send({ type: "intent", intent }); }, [send]),
+    sendIntent: useCallback((intent: LearnerIntent) => {
+      if (intent === "stop") finished.current = sessionRef.current?.sessionId ?? null;
+      void send({ type: "intent", intent });
+    }, [send]),
     startLesson,
     sendTiming: useCallback((timing: TutorTimingEvent) => { void send({ type: "timing", timing }); }, [send]),
     applyHandoff: remember,

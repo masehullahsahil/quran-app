@@ -208,7 +208,8 @@ const PRESENCE: Record<TutorState, TutorPresence> = {
   uncertain: "speaking",
   paused: "waiting",
   complete: "speaking",
-  stopped: "speaking",
+  // A finished lesson is saying nothing, and nothing in it is about to speak.
+  stopped: "waiting",
 };
 
 /**
@@ -229,7 +230,7 @@ const TURN: Record<TutorState, TutorTurn> = {
   uncertain: "teacher",
   paused: "learner",
   complete: "teacher",
-  stopped: "teacher",
+  stopped: "learner",
 };
 
 /** The learner-facing name of each intent. Exported so nothing builds a key. */

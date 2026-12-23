@@ -184,6 +184,12 @@ export interface CoachSpeechProvider {
    * gestures. Optional; providers that don't need it omit it.
    */
   unlockAudio?: () => void;
+  /**
+   * Let go of the audio device when the lesson ends. A graph left open keeps
+   * the phone in the mode of the old lesson when the next one asks for the
+   * microphone; without it, a restart begins as the first start did.
+   */
+  releaseAudio?: () => void;
 }
 
 export type BrowserCoachSpeechOptions = {
@@ -522,6 +528,13 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
       // Web Audio unavailable here; speak() keeps the <audio> element path.
       this.audioCtx = null;
     }
+  }
+
+  releaseAudio(): void {
+    this.cancel();
+    const ctx = this.audioCtx;
+    this.audioCtx = null;
+    try { void Promise.resolve(ctx?.close?.()).catch(() => {}); } catch { /* already closed */ }
   }
 
   async speak(request: CoachSpeechRequest, events?: CoachSpeechEvents): Promise<CoachSpeechOutcome> {
@@ -890,6 +903,13 @@ export function createCoachSpeechProvider(options: CompositeCoachSpeechOptions =
         try {
           provider.cancel();
         } catch { /* one provider's teardown must not trap the others */ }
+      }
+    },
+    releaseAudio(): void {
+      for (const provider of providers) {
+        try {
+          provider.releaseAudio?.();
+        } catch { /* one provider must not trap the others */ }
       }
     },
     unlockAudio(): void {

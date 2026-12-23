@@ -83,7 +83,13 @@ export type VoiceActivityController = {
    * never exactly zero, a disconnected microphone always is. Null where the
    * browser cannot measure that finely.
    */
-  input: () => { contextState: string | null; flatMs: number | null };
+  input: () => {
+    contextState: string | null;
+    flatMs: number | null;
+    /** The loudest frame of this turn, and the level that counts as speech. */
+    peak: number;
+    needed: number;
+  };
   /** The detector's current state, for a caller's own fail-closed checks. */
   snapshot: () => VoiceActivityState;
   /**
@@ -143,6 +149,7 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
   const floatBufferRef = useRef<Float32Array<ArrayBuffer> | null>(null);
   const flatSinceRef = useRef<number | null>(null);
   const flatMsRef = useRef<number | null>(null);
+  const peakRef = useRef(0);
   /** Track how long the input has carried nothing at all, not even room noise. */
   const measureFlatness = useCallback((analyser: AnalyserNode) => {
     if (typeof analyser.getFloatTimeDomainData !== "function") return;
@@ -169,6 +176,7 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     // Gated: the app is audible, so this frame is the app. It is measured for
     // the meter and then dropped, never fed to the detector.
     if (gatedRef.current) return;
+    peakRef.current = Math.max(peakRef.current, measured);
     const step = observeAudioLevel(stateRef.current, { level: measured, atMs: now() });
     stateRef.current = step.state;
     if (step.state.phase !== phaseRef.current) {
@@ -197,6 +205,8 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
   const readInput = useCallback(() => ({
     contextState: contextRef.current?.state ?? null,
     flatMs: flatMsRef.current,
+    peak: peakRef.current,
+    needed: enterThreshold(stateRef.current),
   }), []);
 
   const attach = useCallback((stream: MediaStream): boolean => {
@@ -238,6 +248,7 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     stateRef.current = armVoiceActivity(stateRef.current, config);
     flatSinceRef.current = null;
     flatMsRef.current = null;
+    peakRef.current = 0;
     phaseRef.current = stateRef.current.phase;
     setPhase(stateRef.current.phase);
     for (const sample of replay) {

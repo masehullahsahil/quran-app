@@ -1528,6 +1528,93 @@ describe("the last word is missing, and the learner comes back for it", () => {
     expect(shownAyah()).toBe("02");
   }
 
+  /* Phone retest, 23 Dec, at 453d0a6: Finish, Start again, and it "cannot hear
+     me at all", under "Stopped for now". */
+
+  it("is listening soon after Finish and Start on a slow connection, and asks the old lesson nothing", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    const old = openedSessionId();
+    const from = routerCalls.length;
+    control().turnDelayMs = 1_500;
+    await act(async () => { controlButton("handsfree.stop")!.click(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".handsfree-begin")!.click(); });
+    // Not a screen that looks ready to be recited to.
+    const begin = container.querySelector<HTMLButtonElement>(".handsfree-begin");
+    expect(begin?.disabled).toBe(true);
+    expect(begin?.textContent).toContain(en.strings["tutor.checking"]);
+
+    expect(await until(listening, 5_000)).toBe(true);
+    control().turnDelayMs = 0;
+    const toOld = routerCalls.slice(from).filter((call) => (call.input.session as { sessionId?: string } | undefined)?.sessionId === old);
+    expect(toOld.map((call) => (call.input.event as { intent?: string } | undefined)?.intent)).toEqual(["stop"]);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 15_000);
+
+  /** The next `count` microphones look healthy and carry nothing at all. */
+  function giveSilentMicrophones(count: number) {
+    const devices = navigator.mediaDevices as unknown as { getUserMedia: () => Promise<unknown> };
+    const real = devices.getUserMedia;
+    let left = count;
+    devices.getUserMedia = async () => {
+      const stream = await real();
+      if (left > 0) { left -= 1; tracks[tracks.length - 1].silent = true; }
+      return stream;
+    };
+  }
+  async function restart() {
+    await click(controlButton("handsfree.stop"));
+    await startLiveTutor();
+  }
+
+  it("keeps asking for a working microphone when the restarted one carries nothing", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    giveSilentMicrophones(2);
+    await restart();
+    // Reciting into it the whole time, as on the phone.
+    for (let tries = 0; tries < 4; tries += 1) { await pump(3_000, QUIET); await settle(8); }
+    expect(await until(listening)).toBe(true);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+    expect(tracks.filter((track) => !track.stopped)).toHaveLength(1);
+  }, 20_000);
+
+  it("offers Carry on rather than a false Listening when no restarted microphone works", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    giveSilentMicrophones(4);
+    await restart();
+    for (let tries = 0; tries < 6; tries += 1) { await pump(3_000, QUIET); await settle(8); }
+    expect(await until(() => Boolean(controlButton("handsfree.resume")))).toBe(true);
+    expect(listening()).toBe(false);
+    // The press asks for the microphone afresh, and this one works.
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 6_000)).toBe(true);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 25_000);
+
+  describe("what the phone-test box shows", () => {
+    it("shows what was heard and why, on a Preview build", async () => {
+      vi.stubEnv("VITE_PREVIEW_DIAGNOSTICS", "1");
+      await stopBeforeTheLastWord();
+      await pump(1_000, QUIET);
+      const lines = container.querySelector('[data-testid="transcript-lines"]')?.textContent ?? "";
+      expect(lines).toContain(WITHOUT_LAST);
+      expect(lines).toContain("1:2 ayah");
+      expect(lines).toContain("partial_progress");
+      expect(text()).toMatch(/Loudest \d\.\d{3}, needs \d\.\d{3}/);
+    });
+
+    it("never shows it anywhere else", async () => {
+      await stopBeforeTheLastWord();
+      await pump(1_000, QUIET);
+      expect(container.querySelector('[data-testid="transcript-lines"]')).toBeNull();
+    });
+  });
+
   it("asks for the rest of the ayah instead of staying silent, then takes only that word", async () => {
     await stopBeforeTheLastWord();
     expect(await until(listening)).toBe(true);

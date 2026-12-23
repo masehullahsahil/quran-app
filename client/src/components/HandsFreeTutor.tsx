@@ -64,6 +64,8 @@ export type HandsFreeTutorProps = {
   supported: boolean;
   /** True between Start and Finish. */
   active: boolean;
+  /** Start was pressed and the lesson is being opened. */
+  starting?: boolean;
   state: TutorAudioState;
   failure: MicrophoneFailure | null;
   /** The teacher's current sentence, when they are saying one. */
@@ -106,8 +108,13 @@ export function HandsFreeTutor(props: HandsFreeTutorProps) {
           when the session ends. */}
       {!props.active && !unavailable && (
         <div className="handsfree-start">
-          <button type="button" className="handsfree-begin" onClick={props.onStart}>
-            <Mic size={18} aria-hidden="true" /> {t("handsfree.start")}
+          {/* Said here, not only by the browser's microphone light: until the
+              lesson is open nothing is listening, and a learner who recites
+              into that is not heard. */}
+          <button type="button" className="handsfree-begin" onClick={props.onStart} disabled={props.starting} aria-busy={props.starting}>
+            {props.starting
+              ? <><Loader size={18} aria-hidden="true" /> {t("tutor.checking")}</>
+              : <><Mic size={18} aria-hidden="true" /> {t("handsfree.start")}</>}
           </button>
           <p className="handsfree-privacy">{t("handsfree.privacy")}</p>
         </div>

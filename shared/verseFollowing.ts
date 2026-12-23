@@ -267,22 +267,38 @@ function letterDistance(left: string, right: string): number {
  * that word, or directly precedes the omission, shares at least half its letters
  * and is closer to its own word than to the omitted one. Otherwise which of them was left out is not known,
  * and the first gap stands. Chooses what to teach; never completes an ayah.
+ *
+ * The opening word is the exception. A microphone that opened a moment late
+ * clips it, and a transcriber garbles it (هياك نعبد نستعين), whatever the learner
+ * said; it is never taught for that reason. It does not hide a later omission
+ * either, as long as every word between the two was heard in its place.
+ *
+ * Asked for the ending, a learner may rightly start further on. Nothing at all
+ * heard for the opening word then means that, and is left alone.
  */
-function omissionBehindMisheardWords(alignment: TranscriptAlignment, firstGap: number): AlignedWord | null {
+function omissionBehindMisheardWords(alignment: TranscriptAlignment, firstGap: number, nearEnd: boolean): AlignedWord | null {
   const words = alignment.expectedWords.filter((word) => word.wordIndex !== null && word.wordIndex >= firstGap);
-  if (words[0]?.status !== "review") return null;
-  const at = words.findIndex((word) => word.status === "missing");
-  if (at < 0) return null;
+  const opening = words[0]?.wordIndex === 1;
+  if (!opening && words[0]?.status !== "review") return null;
+  const at = words.findIndex((word, index) => word.status === "missing" && index > 0);
+  if (at < 1) return null;
   const omitted = words[at];
 
-  const belongs = words.slice(0, at).every((word, index, before) => {
-    if (word.status !== "review" || resemblesArabicWord(word.expected, word.heard)) return true;
+  const heardInPlace = (word: AlignedWord, index: number, before: AlignedWord[]) => {
+    if (word.status === "matched") return true;
+    if (word.status !== "review") return false;
+    if (resemblesArabicWord(word.expected, word.heard)) return true;
     const directlyBefore = before.slice(index).every((next) => next.status === "review");
     if (!directlyBefore || word.heard === null) return false;
     const distance = letterDistance(word.heard, word.expected);
     const longest = Math.max(lettersOf(word.heard).length, lettersOf(word.expected).length);
     return distance * 2 <= longest && distance < letterDistance(word.heard, omitted.expected);
-  });
+  };
+  const before = words.slice(0, at);
+  const belongs = before.every(heardInPlace) || (
+    // Two words heard exactly, besides: with less, the place itself is a guess.
+    opening && at > 1 && !(nearEnd && words[0].status === "missing") && before.slice(1).every(heardInPlace) && matchedIndexes(alignment).length >= 2
+  );
   const wentPast = words.slice(at + 1).some((word) => word.status === "matched" || (
     word.status === "review" && resemblesArabicWord(word.expected, word.heard) && !resemblesArabicWord(omitted.expected, word.heard)
   ));
@@ -408,14 +424,14 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
     if (gapRun > maxGapRun) maxGapRun = gapRun;
   }
 
-  const omitted = omissionBehindMisheardWords(alignment, firstGap);
+  // Close to the end, an attempt that leaves out the opening is another try at
+  // the ending, not a loss of the words already recited. Keep the place.
+  const nearEnd = resumeAt > 1 && total - resumeAt <= ENDING_REACH;
+  const omitted = omissionBehindMisheardWords(alignment, firstGap, nearEnd);
   if (omitted?.wordIndex) firstGap = omitted.wordIndex;
   const gapWord = alignment.expectedWords.find(
     (word) => word.wordIndex === firstGap && (word.status === "missing" || word.status === "review"),
   );
-  // Close to the end, an attempt that leaves out the opening is another try at
-  // the ending, not a loss of the words already recited. Keep the place.
-  const nearEnd = resumeAt > 1 && total - resumeAt <= ENDING_REACH;
   const keepsPlace = nearEnd && firstGap === 1;
   const correctionFocus: VerseCorrectionFocus | null = gapWord?.wordIndex && !keepsPlace
     ? { wordIndex: gapWord.wordIndex, expectedArabic: gapWord.expected, kind: gapWord.status as "missing" | "review" }

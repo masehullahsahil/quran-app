@@ -70,6 +70,18 @@ export function tokenizeArabic(text: string): string[] {
     .filter((word) => Boolean(word) && Boolean(normaliseArabicToken(word)));
 }
 
+/**
+ * An ayah number written against the word (8-إياك). Apart from it, the number is
+ * a token of its own and costs nothing; joined on, it made a word heard exactly
+ * read as another word. Only digits and dashes go: every letter heard stays.
+ */
+const NUMBER_BEFORE = /^[\d\u0660-\u0669\u06F0-\u06F9\-–—]+([\u0621-\u06D3])/;
+const NUMBER_AFTER = /([\u0621-\u065F\u0670-\u06D3])[\d\u0660-\u0669\u06F0-\u06F9\-–—]+$/;
+
+function heardTokens(transcript: string): string[] {
+  return tokenizeArabic(transcript).map((word) => word.replace(NUMBER_BEFORE, "$1").replace(NUMBER_AFTER, "$1"));
+}
+
 /** An expected word prepared for comparison. */
 type SpelledWord = {
   /** Every folded spelling that counts as this word. */
@@ -136,7 +148,7 @@ function isBetterAlignment(candidate: AlignmentCost, current: AlignmentCost): bo
  */
 export function assessRecitationTranscript(expectedArabic: string, transcript: string): RecitationAssessment {
   const expectedWords = tokenizeArabic(expectedArabic);
-  const heardWords = tokenizeArabic(transcript);
+  const heardWords = heardTokens(transcript);
   const spelled = expectedWords.map(spelledWord);
   const heardSpelled = heardWords.map(heardWord);
   const assessment: WordAssessment[] = [];
