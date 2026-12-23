@@ -66,13 +66,18 @@ export type RuleNote = {
 };
 
 /** The words of one ayah where Tilawa can check each rule. */
-export type RuleSites = Record<Rule, number[]>;
+export type RuleSites = Record<Rule, number[]> & {
+  /** Words before the last whose madd Tilawa checks only if the reciter stops there. It never says whether they did. */
+  maddIfStopped: number[];
+};
 
 /** One ayah of Tilawa's `ref-v3`: sounds, where each word starts, and one digit per sound for each rule. */
 export type ReferenceAyah = {
   p: string;
   o: number[];
   aux: { gem: string; madd: string; ghunna: string; qalqalah: string };
+  /** The kind of madd each word ends with when the reciter stops on it. */
+  wm: number[];
 };
 
 const SWAPPED_LETTERS = new Set("قكصسضدطتحهعءذزثظخغش");
@@ -81,9 +86,21 @@ const VOWELS = new Set("aiuAIU");
 const NASALS = new Set("نمں");
 /** muttasil, lazim, before a stop, muttasil at a stop. The rest are never flagged. */
 const JUDGED_MADDS = new Set("3457");
+const NATURAL_MADD = "1";
+const MADD_BEFORE_A_STOP = 5;
+
+/** Tilawa's own rule: the word's last long vowel, not its last sound, is natural until the reciter stops. */
+function maddNeedsStop(ayah: ReferenceAyah, index: number): boolean {
+  if (ayah.wm[index] !== MADD_BEFORE_A_STOP || index === ayah.o.length - 1) return false;
+  // The sound before the next word is the mark between words.
+  for (let at = ayah.o[index + 1] - 3; at >= ayah.o[index]; at -= 1) {
+    if ("AIU".includes(ayah.p[at])) return ayah.aux.madd[at] === NATURAL_MADD;
+  }
+  return false;
+}
 
 export function ruleSites(ayah: ReferenceAyah): RuleSites {
-  const sites: RuleSites = perRule(() => []);
+  const sites: RuleSites = { ...perRule((): number[] => []), maddIfStopped: [] };
   ayah.o.forEach((start, index) => {
     const end = ayah.o[index + 1] ?? ayah.p.length;
     const here = new Set<Rule>();
@@ -98,6 +115,7 @@ export function ruleSites(ayah: ReferenceAyah): RuleSites {
       if (sound === "ر" || sound === "ل") here.add("heavy-light");
     }
     for (const rule of Array.from(here)) sites[rule].push(index + 1);
+    if (!here.has("madd") && maddNeedsStop(ayah, index)) sites.maddIfStopped.push(index + 1);
   });
   return sites;
 }
@@ -124,14 +142,26 @@ export function scoreRules(rows: readonly ShadowRow[]): Record<Rule, RuleScore> 
     const notes = (rule: Rule, wordIndex: number, state: RuleNote["state"]) =>
       rules.notes.filter((note) => note.rule === rule && note.wordIndex === wordIndex && note.state === state);
 
+    // Where madd needs a stop, count the word the take ended on and any Tilawa answered for. A pause it said
+    // nothing about cannot be seen, so its false flags may look a little worse here than they are.
+    const stoppedAt = (wordIndex: number) => wordIndex === rules.throughWord
+      || rules.notes.some((note) => note.rule === "madd" && note.wordIndex === wordIndex);
+    const checked = (rule: Rule) => (rule === "madd"
+      ? [...rules.sites.madd, ...rules.sites.maddIfStopped.filter(stoppedAt)]
+      : rules.sites[rule]);
+
     if (plan.kind === "clean") {
       for (const rule of RULES) {
-        for (const wordIndex of rules.sites[rule].filter(recited)) {
+        for (const wordIndex of checked(rule).filter(recited)) {
           scores[rule].cleanWords += 1;
           if (notes(rule, wordIndex, "confirmed").length) scores[rule].cleanFlagged += 1;
         }
       }
-    } else if (plan.rule && recited(plan.wordIndex) && rules.sites[plan.rule].includes(plan.wordIndex)) {
+    } else if (plan.rule && recited(plan.wordIndex) && (
+      rules.sites[plan.rule].includes(plan.wordIndex)
+      // Staff who plant a madd here are asked to stop on it, so take their word for it.
+      || (plan.rule === "madd" && rules.sites.maddIfStopped.includes(plan.wordIndex))
+    )) {
       const score = scores[plan.rule];
       const [note] = notes(plan.rule, plan.wordIndex, "confirmed");
       score.planted += 1;

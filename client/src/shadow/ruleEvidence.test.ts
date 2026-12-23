@@ -9,7 +9,7 @@ const reference = JSON.parse(readFileSync(createRequire(import.meta.url).resolve
 };
 const ayah = (surah: number, number: number) => reference.ayahs.find((one) => one.s === surah && one.a === number)!;
 
-const none: RuleSites = { makhraj: [], vowels: [], shaddah: [], madd: [], ghunnah: [], qalqalah: [], "heavy-light": [] };
+const none: RuleSites = { makhraj: [], vowels: [], shaddah: [], madd: [], ghunnah: [], qalqalah: [], "heavy-light": [], maddIfStopped: [] };
 const note = (rule: Rule, wordIndex: number, patch: Partial<RuleNote> = {}): RuleNote =>
   ({ id: `${rule}${wordIndex}`, rule, detail: null, wordIndex, state: "confirmed", atMs: 1_000, wordsLater: 1, ...patch });
 const completed: ShadowVerdict = { ...NO_VERDICT, kind: "completed", atMs: 1 };
@@ -32,8 +32,13 @@ describe("where a rule can be checked", () => {
 
   it("does not offer heavy/light for a heavy letter Tilawa never judges", () => {
     // بِقَوْمٍ has ق and no ر or ل.
-    const sounds: ReferenceAyah = { p: "بiقaوم", o: [0], aux: { gem: "000000", madd: "000000", ghunna: "000000", qalqalah: "000000" } };
+    const sounds: ReferenceAyah = { p: "بiقaوم", o: [0], aux: { gem: "000000", madd: "000000", ghunna: "000000", qalqalah: "000000" }, wm: [0] };
     expect(ruleSites(sounds)).toEqual({ ...none, makhraj: [1], vowels: [1] });
+  });
+
+  it("keeps apart a madd that is checked only if the reciter stops: ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ", () => {
+    // Stopping on لِلَّهِ (2) makes its madd one Tilawa checks. The last word is always a stop.
+    expect(ruleSites(ayah(1, 2))).toMatchObject({ madd: [4], maddIfStopped: [2] });
   });
 
   it("stays inside the ayah, for every ayah", () => {
@@ -81,6 +86,20 @@ describe("scoring by rule", () => {
     ]);
     expect(score.qalqalah).toMatchObject({ cleanWords: 3, cleanFlagged: 1 });
     expect(score.ghunnah).toMatchObject({ cleanWords: 2, cleanFlagged: 0 });
+  });
+
+  it("counts a madd that needs a stop only where the reciter stopped", () => {
+    const sites: RuleSites = { ...none, madd: [4], maddIfStopped: [2] };
+    const madd = (...rows: ShadowRow[]) => scoreRules(rows).madd;
+    // Read straight through: word 2 was never checked, so it must not count as a clean pass.
+    expect(madd(row({ kind: "clean" }, [], { sites }))).toMatchObject({ cleanWords: 1, cleanFlagged: 0 });
+    expect(madd(row({ kind: "clean" }, [], { sites, throughWord: 2 }))).toMatchObject({ cleanWords: 1, cleanFlagged: 0 });
+    // A flag there is proof it was checked, and must not be lost.
+    expect(madd(row({ kind: "clean" }, [note("madd", 2)], { sites }))).toMatchObject({ cleanWords: 2, cleanFlagged: 1 });
+    expect(madd(row(planted("madd", 2), [note("madd", 2)], { sites }), row(planted("madd", 2), [], { sites })))
+      .toMatchObject({ planted: 2, caught: 1 });
+    // Only madd changes at a stop.
+    expect(scoreRules([row(planted("vowels", 2), [], { sites })]).vowels.planted).toBe(0);
   });
 
   it("keeps rule takes out of the 16 word-following takes", () => {

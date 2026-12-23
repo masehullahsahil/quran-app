@@ -170,7 +170,7 @@ describe("the staff-only shadow", () => {
 });
 
 describe("letters and tajweed rules, for staff", () => {
-  const sites = { makhraj: [1, 2, 3, 4], vowels: [1, 2, 3, 4], shaddah: [2, 3], madd: [4], ghunnah: [], qalqalah: [3], "heavy-light": [1, 2, 3, 4] };
+  const sites = { makhraj: [1, 2, 3, 4], vowels: [1, 2, 3, 4], shaddah: [2, 3], madd: [4], ghunnah: [], qalqalah: [3], "heavy-light": [1, 2, 3, 4], maddIfStopped: [] };
   const heardAll: TilawaResponse = {
     type: "event", turnId: "t1", event: { type: "position", state: "locked", word: { surah: 1, ayah: 2, word: 4 }, timeMs: 1 },
   };

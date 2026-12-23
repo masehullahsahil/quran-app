@@ -82,7 +82,9 @@ Same switch, same admin check and same privacy as the
    clean takes, and how many words late each answer came.
 
 A planted take counts only if the rule occurs in that word and the reciter
-reached it. Rule takes never count towards the 16 word-following takes. There is
+reached it. Many words have a madd Tilawa checks only when the reciter stops on
+them. To plant one of those before the end of the ayah, stop there. In a clean
+take, such a word counts if the take ended on it or Tilawa answered for it. Rule takes never count towards the 16 word-following takes. There is
 no pass mark: teachers set that in stage 2. A "clean" take is only as clean as the
 person reciting, so a flag on one is a question for a teacher, not proof of a
 false alarm.
