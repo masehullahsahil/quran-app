@@ -18,6 +18,7 @@ import {
   normalizeForSpeech,
   rankCoachVoices,
   ServerNeuralCoachSpeechProvider,
+  getLastNeuralDiagnostic,
   type CoachSpeechTextResolver,
 } from "./coachSpeechProvider";
 import type { SpeechLike } from "./coachSpeech";
@@ -331,6 +332,22 @@ describe("the server neural provider", () => {
     expect(unconfigured.canSpeak("en")).toBe(false);
     const noEndpoint = new ServerNeuralCoachSpeechProvider({ enabled: true });
     expect(noEndpoint.canSpeak("en")).toBe(false);
+  });
+
+  it("asks once for a voice the server does not have, and keeps asking for one that only failed", async () => {
+    for (const [error, requests] of [["neural_voice_not_configured", 1], ["neural_voice_unavailable", 2]] as const) {
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error }), { status: 501 }));
+      const provider = new ServerNeuralCoachSpeechProvider(
+        { enabled: true, endpoint: "/api/coach-speech", languages: ["en"] }, fetchImpl as unknown as typeof fetch,
+      );
+      for (let line = 0; line < 2; line += 1) {
+        if (!provider.canSpeak("en")) continue;
+        const outcome = await provider.speak({ messageKey: "handsfree.carryOn", language: "en" });
+        expect(outcome).toEqual({ spoken: false, reason: "provider-unavailable" });
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(requests);
+      expect(getLastNeuralDiagnostic()).toMatchObject({ outcome: "fetch-not-ok-501", error });
+    }
   });
 
   it("speaks through the same-origin endpoint and reports the utterance end", async () => {

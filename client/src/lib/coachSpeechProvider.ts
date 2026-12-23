@@ -415,6 +415,16 @@ function recordDiagnostic(d: NeuralDiagnostic): void {
   }
 }
 
+/** The endpoint's own short code for why it did not answer with audio. */
+async function refusalReason(response: Response): Promise<string | null> {
+  try {
+    const body = await response.json() as { error?: unknown } | null;
+    return typeof body?.error === "string" ? body.error.slice(0, 60) : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
   readonly id = "server-neural";
   private current: AudioLike | null = null;
@@ -437,6 +447,11 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
    * audio existed yet — and the late response started playing anyway.
    */
   private generation = 0;
+  /**
+   * The server has no neural voice at all. That does not change while the page
+   * is open, and asking again before every sentence only delays the fallback.
+   */
+  private notConfigured = false;
   /** Aborts the fetch of the speak in flight, if any. */
   private inflight: AbortController | null = null;
 
@@ -459,6 +474,7 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
 
   canSpeak(language: SupportedLanguageCode): boolean {
     return (
+      !this.notConfigured &&
       this.config.enabled === true &&
       typeof this.config.endpoint === "string" &&
       this.config.endpoint.length > 0 &&
@@ -482,7 +498,8 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
         if (!Ctor) return;
         this.audioCtx = new Ctor();
       }
-      if (this.audioCtx.state === "suspended") {
+      // Anything but running: an iPhone also reports "interrupted".
+      if (this.audioCtx.state !== "running") {
         void this.audioCtx.resume();
       }
     } catch {
@@ -554,7 +571,10 @@ export class ServerNeuralCoachSpeechProvider implements CoachSpeechProvider {
       diag.fetchOk = response.ok;
       if (!response.ok) {
         diag.outcome = `fetch-not-ok-${response.status}`;
+        diag.error = await refusalReason(response);
+        if (diag.error === "neural_voice_not_configured") this.notConfigured = true;
         recordDiagnostic(diag);
+        if (stale()) return cancelled();
         return { spoken: false, reason: "provider-unavailable" };
       }
       const blob = await response.blob();

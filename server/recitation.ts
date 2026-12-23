@@ -1,3 +1,4 @@
+import { resemblesArabicWord } from "@shared/verseFollowing";
 import type { CoachTextRef } from "./coachLocale";
 import { detachedParticleOf, needsBothLams, standardSpellingsOf } from "./uthmaniSpelling";
 
@@ -116,13 +117,17 @@ export function isSameArabicWord(expected: string, heard: string): boolean {
 type AlignmentCost = {
   edits: number;
   matches: number;
+  /** Words heard differently that still resemble the word they sit on. */
+  likenesses: number;
 };
 
 /** `joined`: a particle the expected word joins on, heard as its own word (يا أيها). */
 type AlignmentStep = "matched" | "joined" | "review" | "missing" | "extra";
 
 function isBetterAlignment(candidate: AlignmentCost, current: AlignmentCost): boolean {
-  return candidate.edits < current.edits || (candidate.edits === current.edits && candidate.matches > current.matches);
+  if (candidate.edits !== current.edits) return candidate.edits < current.edits;
+  if (candidate.matches !== current.matches) return candidate.matches > current.matches;
+  return candidate.likenesses > current.likenesses;
 }
 
 /**
@@ -140,8 +145,11 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
   // Build an optimal global alignment instead of making a one-token lookahead
   // decision. Besides minimizing edits, prefer alignments that preserve more
   // exact matches; this matters for repeated words and equally cheap edit paths.
+  // Between paths still equal, a word heard differently belongs to the word it
+  // resembles: in 1:5 without وإياك the last word can come back as ونستعين, and
+  // placed on وإياك it would hide which word was left out.
   const costs: AlignmentCost[][] = Array.from({ length: expectedWords.length + 1 }, () =>
-    Array.from({ length: heardWords.length + 1 }, () => ({ edits: 0, matches: 0 })),
+    Array.from({ length: heardWords.length + 1 }, () => ({ edits: 0, matches: 0, likenesses: 0 })),
   );
   const steps: (AlignmentStep | null)[][] = Array.from({ length: expectedWords.length + 1 }, () =>
     Array.from({ length: heardWords.length + 1 }, () => null),
@@ -158,7 +166,12 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
         const next = costs[expectedIndex + 1][heardIndex + 1];
         candidates.push({
           step: exact ? "matched" : "review",
-          cost: { edits: next.edits + (exact ? 0 : 1), matches: next.matches + (exact ? 1 : 0) },
+          cost: {
+            edits: next.edits + (exact ? 0 : 1),
+            matches: next.matches + (exact ? 1 : 0),
+            likenesses: next.likenesses
+              + (!exact && resemblesArabicWord(expectedWords[expectedIndex], heardWords[heardIndex]) ? 1 : 0),
+          },
         });
       }
 
@@ -168,17 +181,17 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
         matchesJoined(spelled[expectedIndex], heardSpelled[heardIndex], heardSpelled[heardIndex + 1])
       ) {
         const next = costs[expectedIndex + 1][heardIndex + 2];
-        candidates.push({ step: "joined", cost: { edits: next.edits, matches: next.matches + 1 } });
+        candidates.push({ step: "joined", cost: { ...next, matches: next.matches + 1 } });
       }
 
       if (expectedIndex < expectedWords.length) {
         const next = costs[expectedIndex + 1][heardIndex];
-        candidates.push({ step: "missing", cost: { edits: next.edits + 1, matches: next.matches } });
+        candidates.push({ step: "missing", cost: { ...next, edits: next.edits + 1 } });
       }
 
       if (heardIndex < heardWords.length) {
         const next = costs[expectedIndex][heardIndex + 1];
-        candidates.push({ step: "extra", cost: { edits: next.edits + 1, matches: next.matches } });
+        candidates.push({ step: "extra", cost: { ...next, edits: next.edits + 1 } });
       }
 
       let best = candidates[0];

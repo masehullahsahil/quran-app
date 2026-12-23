@@ -494,3 +494,77 @@ describe("followRecitation — finishing from the held final word", () => {
     });
   });
 });
+
+/*
+ * Phone test, 22 Dec: 1:5 recited without وَإِيَّاكَ, twice. The teacher asked for
+ * the ayah to be finished and never named the word.
+ *
+ * The transcripts are what a Whisper model wrote for real recitations of 1:5
+ * with that word cut out: it often joins its و to the next word.
+ */
+describe("followRecitation — a skipped word before a last word heard almost right", () => {
+  const ayah5 = "إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ";
+  const recite = (transcript: string, position = createVerseFollowingPosition(1, 5)) => followRecitation({
+    position, totalAyahs: 7,
+    alignment: assessRecitationTranscript(ayah5, transcript),
+    previousAyahAlignment: assessRecitationTranscript("مَـٰلِكِ يَوْمِ ٱلدِّينِ", transcript),
+    nextAyahAlignment: assessRecitationTranscript("ٱهْدِنَا ٱلصِّرَٰطَ ٱلْمُسْتَقِيمَ", transcript),
+  });
+  const names = (wordIndex: number) => ({
+    shouldAdvance: false, reason: "mistake_to_correct", expectedWordIndex: wordIndex, correctionFocus: { wordIndex },
+  });
+
+  it.each(["إياك نعبد نستعين", "إياك نعبد ونستعين", "إياك نعبد نستعيد"])(
+    "names وَإِيَّاكَ the first time: %s", (transcript) => {
+      expect(recite(transcript)).toMatchObject(names(3));
+    });
+
+  it.each(["إياك نعبد نفتعي", "إياك نعبد نتاعي", "إياك نعبد"])(
+    "asks for the rest once, then teaches the word: %s", (transcript) => {
+      const first = recite(transcript);
+      expect(first).toMatchObject({ shouldAdvance: false, reason: "partial_progress", expectedWordIndex: 3 });
+      expect(recite(transcript, toVerseFollowingPosition(first))).toMatchObject(names(3));
+    });
+
+  it("still completes the whole ayah, and its ending from where the learner was held", () => {
+    expect(recite("إياك نعبد وإياك نستعين").reason).toBe("ayah_completed");
+    const held = toVerseFollowingPosition(recite("إياك نعبد"));
+    expect(recite("وإياك نستعين", held).reason).toBe("ayah_completed");
+    expect(recite("إياك نعبد وإياك نستعين", held).reason).toBe("ayah_completed");
+  });
+
+  it("never lets a word heard almost right complete an ayah", () => {
+    expect(recite("إياك نعبد وإياك ونستعين")).toMatchObject({ shouldAdvance: false, expectedWordIndex: 4 });
+    expect(recite("إياك نعبد وإياك نستعيد")).toMatchObject({ shouldAdvance: false, expectedWordIndex: 4 });
+  });
+
+  it("never accepts 1:5 without the word, whatever else was heard and however often", () => {
+    const heard = ["إياك", "نعبد", "نستعين", "ونستعين", "نستعيد"];
+    const sequences: string[][] = [];
+    const extend = (words: string[]) => {
+      if (words.length) sequences.push(words);
+      if (words.length < 4) for (const word of heard) extend([...words, word]);
+    };
+    extend([]);
+    // Every place the lesson can be held after such attempts, tried in turn.
+    const places = [1];
+    for (const place of places) {
+      for (const words of sequences) {
+        const result = recite(words.join(" "), { ...createVerseFollowingPosition(1, 5), expectedWordIndex: place, attemptsOnCurrentAyah: place > 1 ? 1 : 0 });
+        expect(result.shouldAdvance, `${place}: ${words.join(" ")}`).toBe(false);
+        if (!places.includes(result.expectedWordIndex)) places.push(result.expectedWordIndex);
+      }
+    }
+    expect(places).not.toContain(4);
+  });
+
+  it("leaves a learner who pauses for breath in a long ayah alone", () => {
+    const long = "ٱللَّهُ لَآ إِلَـٰهَ إِلَّا هُوَ ٱلْحَىُّ ٱلْقَيُّومُ لَا تَأْخُذُهُۥ سِنَةٌ وَلَا نَوْمٌ";
+    const pause = (position = createVerseFollowingPosition(2, 255)) => followRecitation({
+      position, totalAyahs: 286, alignment: assessRecitationTranscript(long, "الله لا إله إلا هو"),
+    });
+    const first = pause();
+    expect(first).toMatchObject({ reason: "partial_progress", expectedWordIndex: 6 });
+    expect(pause(toVerseFollowingPosition(first)).reason).toBe("partial_progress");
+  });
+});

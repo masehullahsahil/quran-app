@@ -70,6 +70,20 @@ export type VoiceActivityController = {
   setGated: (gated: boolean) => void;
   /** Release the context and the analyser. */
   release: () => void;
+  /**
+   * Ask the audio graph to run again if it is not running. A phone stops it
+   * when something else takes the audio session — its own speech voice, a
+   * call — and never restarts it by itself.
+   */
+  wake: () => void;
+  /**
+   * Whether sound could reach the detector at all. Says nothing about what was
+   * heard. `contextState` is null where the browser does not report one.
+   * `flatMs` is how long this turn has been *exactly* zero: a quiet room is
+   * never exactly zero, a disconnected microphone always is. Null where the
+   * browser cannot measure that finely.
+   */
+  input: () => { contextState: string | null; flatMs: number | null };
   /** The detector's current state, for a caller's own fail-closed checks. */
   snapshot: () => VoiceActivityState;
   /**
@@ -126,10 +140,29 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     }
   }, []);
 
+  const floatBufferRef = useRef<Float32Array<ArrayBuffer> | null>(null);
+  const flatSinceRef = useRef<number | null>(null);
+  const flatMsRef = useRef<number | null>(null);
+  /** Track how long the input has carried nothing at all, not even room noise. */
+  const measureFlatness = useCallback((analyser: AnalyserNode) => {
+    if (typeof analyser.getFloatTimeDomainData !== "function") return;
+    const samples = floatBufferRef.current ?? (floatBufferRef.current = new Float32Array(analyser.fftSize));
+    analyser.getFloatTimeDomainData(samples);
+    if (samples.some((sample) => sample !== 0)) {
+      flatSinceRef.current = null;
+      flatMsRef.current = 0;
+      return;
+    }
+    const at = now();
+    flatSinceRef.current ??= at;
+    flatMsRef.current = at - flatSinceRef.current;
+  }, []);
+
   const sampleOnce = useCallback(() => {
     const analyser = analyserRef.current;
     const buffer = bufferRef.current;
     if (!analyser || !buffer) return;
+    measureFlatness(analyser);
     analyser.getByteTimeDomainData(buffer);
     const measured = frameLevel(buffer);
     setLevel(measured);
@@ -143,7 +176,7 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
       setPhase(step.state.phase);
     }
     for (const event of step.events) onEventRef.current(event, step.state);
-  }, []);
+  }, [measureFlatness]);
 
   const phaseRef = useRef<VoiceActivityPhase>("idle");
 
@@ -152,16 +185,32 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     timerRef.current = setInterval(sampleOnce, Math.max(10, frameMs));
   }, [sampleOnce, stopTimer]);
 
+  const wake = useCallback(() => {
+    const context = contextRef.current;
+    if (!context || context.state === "running") return;
+    try {
+      // Refused outside a press on some browsers; the caller checks again.
+      void Promise.resolve(context.resume?.()).catch(() => {});
+    } catch { /* closed by the browser */ }
+  }, []);
+
+  const readInput = useCallback(() => ({
+    contextState: contextRef.current?.state ?? null,
+    flatMs: flatMsRef.current,
+  }), []);
+
   const attach = useCallback((stream: MediaStream): boolean => {
     const Constructor = audioContextConstructor();
     if (!Constructor) return false;
-    if (streamRef.current === stream && analyserRef.current) return true;
+    if (streamRef.current === stream && analyserRef.current) {
+      wake();
+      return true;
+    }
     try {
       const context = contextRef.current ?? new Constructor();
       contextRef.current = context;
-      // A context created before a gesture starts suspended; resuming is
-      // harmless when it is already running.
-      void context.resume?.();
+      // A context created before a gesture starts suspended.
+      wake();
       sourceRef.current?.disconnect?.();
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
@@ -183,10 +232,12 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
       // the manual path, exactly as one without the constructor does.
       return false;
     }
-  }, []);
+  }, [wake]);
 
   const arm = useCallback((config: VoiceActivityConfig = VOICE_ACTIVITY_DEFAULTS, replay: VoiceActivitySample[] = []) => {
     stateRef.current = armVoiceActivity(stateRef.current, config);
+    flatSinceRef.current = null;
+    flatMsRef.current = null;
     phaseRef.current = stateRef.current.phase;
     setPhase(stateRef.current.phase);
     for (const sample of replay) {
@@ -252,6 +303,9 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
     sourceRef.current = null;
     analyserRef.current = null;
     bufferRef.current = null;
+    floatBufferRef.current = null;
+    flatSinceRef.current = null;
+    flatMsRef.current = null;
     streamRef.current = null;
     const context = contextRef.current;
     contextRef.current = null;
@@ -384,7 +438,7 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
 
   return {
     supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, awaitQuiet,
-    watchRoom, stopWatchingRoom,
+    watchRoom, stopWatchingRoom, wake, input: readInput,
   };
 }
 

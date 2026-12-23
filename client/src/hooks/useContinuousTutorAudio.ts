@@ -206,9 +206,36 @@ export type ContinuousTutorAudio = {
   resume: () => void;
   /** End the session and release the microphone. */
   stop: () => void;
+  /** What the microphone is doing right now, for the on-screen diagnostic. */
+  inputDiagnostic: () => MicrophoneDiagnostic;
   /** The lesson is gone. Capture stops and nothing resumes. */
   markSessionLost: () => void;
 };
+
+/** Device state only: nothing about what was said, and nothing leaves the page. */
+export type MicrophoneDiagnostic = {
+  /** The audio graph the level is measured on, or null before a session. */
+  contextState: string | null;
+  track: "live" | "muted" | "ended" | "none";
+  /** How long the open turn has carried no signal at all; null when unknown. */
+  flatMs: number | null;
+  /** How many times the microphone has been asked for again. */
+  reopened: number;
+  /** Why it was asked for the last time. */
+  lastFault: InputFault | null;
+};
+
+/** Why the microphone cannot hear, whatever the screen says. */
+export type InputFault = "track-ended" | "track-muted" | "context-stopped" | "no-signal";
+
+/** Times in a row the microphone may be asked for again before the learner is. */
+const MAX_INPUT_REOPENS = 3;
+/** A turn open this long on a working microphone clears that count. */
+const INPUT_STEADY_MS = 2_000;
+
+function trackOf(stream: MediaStream | null): MediaStreamTrack | null {
+  return stream?.getTracks?.()[0] ?? null;
+}
 
 const MIME_CANDIDATES: TurnMimeType[] = ["audio/webm", "audio/ogg", "audio/mp4"];
 
@@ -296,6 +323,27 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
    * only then.
    */
   const orchestratorHoldRef = useRef<"coach" | "qari" | null>(null);
+
+  /** The scope a turn was asked for while the microphone could not hear. */
+  const pendingScopeRef = useRef<TutorTurnScope | null>(null);
+  const inputTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** How long the microphone has been unable to hear while a turn wants it. */
+  const deafMsRef = useRef(0);
+  /** Reopens since the microphone last worked. */
+  const reopensRef = useRef(0);
+  /** How long an open turn has been on a working microphone. */
+  const hearingMsRef = useRef(0);
+  /** A flat signal is worth one reopen, until the learner is heard again. */
+  const flatReopenedRef = useRef(false);
+  /**
+   * Flat again after that reopen: this device sends nothing at all when the
+   * room is quiet, so flat is not a fault here and is not acted on again.
+   */
+  const flatIsQuietRef = useRef(false);
+  const reopeningRef = useRef(false);
+  /** Bumped when the microphone is let go, so a late grant is handed back. */
+  const microphoneRunRef = useRef(0);
+  const diagnosticRef = useRef<{ reopened: number; lastFault: InputFault | null }>({ reopened: 0, lastFault: null });
 
   const callbacks = useRef(input);
   callbacks.current = input;
@@ -465,6 +513,9 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
 
     switch (event) {
       case "speech-started":
+        // Heard. Whatever was wrong with the microphone is over.
+        reopensRef.current = 0;
+        if (!flatIsQuietRef.current) flatReopenedRef.current = false;
         applyState("learner-speaking");
         instrument("vad.turnOpened", {
           scope: openTurn.scope,
@@ -534,6 +585,14 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   }, []);
 
   const releaseMicrophone = useCallback(() => {
+    microphoneRunRef.current += 1;
+    reopeningRef.current = false;
+    pendingScopeRef.current = null;
+    deafMsRef.current = 0;
+    if (inputTimerRef.current !== null) {
+      clearInterval(inputTimerRef.current);
+      inputTimerRef.current = null;
+    }
     stopInterimTimer();
     const turn = openTurnRef.current;
     turn?.cancelDrain?.();
@@ -589,6 +648,9 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       return false;
     }
     streamRef.current = stream;
+    reopensRef.current = 0;
+    flatReopenedRef.current = false;
+    flatIsQuietRef.current = false;
     if (!vadRef.current.attach(stream)) {
       // The stream is real but nothing can analyse it. Hand the microphone back
       // rather than holding a device for a feature that cannot run.
@@ -602,8 +664,106 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     activeRef.current = true;
     setActive(true);
     applyState("waiting");
+    if (inputTimerRef.current !== null) clearInterval(inputTimerRef.current);
+    inputTimerRef.current = setInterval(() => checkInputRef.current(), HANDS_FREE_TIMING.inputCheckMs);
     return true;
   }, [applyState, forgetPlayback, releaseMicrophone]);
+
+  /** Why the microphone cannot hear right now, or null when it can. */
+  const inputFault = useCallback((): InputFault | null => {
+    const track = trackOf(streamRef.current);
+    if (track?.readyState === "ended") return "track-ended";
+    if (track?.muted === true) return "track-muted";
+    const { contextState, flatMs } = vadRef.current.input();
+    if (contextState !== null && contextState !== "running") return "context-stopped";
+    if (openTurnRef.current && flatMs !== null && flatMs >= HANDS_FREE_TIMING.flatInputMs && !flatReopenedRef.current) return "no-signal";
+    return null;
+  }, []);
+
+  /**
+   * Ask for the microphone again, because the one held can no longer hear.
+   *
+   * An iPhone mutes a live microphone track when its own voice speaks, and a
+   * page cannot unmute it: a new request is the only way back. The held one is
+   * released first, because a phone mutes the older of two. The recording in
+   * progress is dropped, never submitted: with part of it missing, what is left
+   * would read as words the learner did not say.
+   */
+  const reopenMicrophone = useCallback(async (fault: InputFault): Promise<void> => {
+    if (reopeningRef.current) return;
+    const wanted = openTurnRef.current?.scope ?? pendingScopeRef.current;
+    closeTurn("abandoned");
+    applyState("waiting");
+    pendingScopeRef.current = wanted;
+    deafMsRef.current = 0;
+    if (fault === "no-signal") flatReopenedRef.current = true;
+    diagnosticRef.current = { reopened: diagnosticRef.current.reopened + 1, lastFault: fault };
+    reopensRef.current += 1;
+
+    /** The learner's own press can reopen it where the page may not. */
+    const handBack = () => {
+      pendingScopeRef.current = null;
+      if (stateRef.current === "waiting") applyState("paused");
+    };
+    if (reopensRef.current > MAX_INPUT_REOPENS) { handBack(); return; }
+
+    reopeningRef.current = true;
+    const run = microphoneRunRef.current;
+    trackOf(streamRef.current)?.stop?.();
+    forgetPlayback();
+    vadRef.current.release();
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch { /* refused, or taken by something else */ }
+    if (microphoneRunRef.current !== run) {
+      // The session ended while the browser was answering.
+      stream?.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    reopeningRef.current = false;
+    if (!stream) { handBack(); return; }
+    streamRef.current = stream;
+    if (!vadRef.current.attach(stream)) {
+      // Nothing can measure it: release it, so the next press starts afresh.
+      stream.getTracks().forEach((track) => track.stop());
+      handBack();
+    }
+    // The next check opens the turn that was waiting for this.
+  }, [applyState, closeTurn, forgetPlayback]);
+
+  /**
+   * Whether a microphone the lesson is relying on can hear, a few times a
+   * second. Only while a turn is open or wanted: silence during the app's own
+   * voice is expected, and a paused lesson is not listening.
+   */
+  const checkInput = useCallback(() => {
+    if (!activeRef.current || reopeningRef.current) return;
+    if (!openTurnRef.current && !pendingScopeRef.current) { deafMsRef.current = 0; return; }
+    // A page in the background may not ask for the microphone.
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    const fault = inputFault();
+    if (fault === null) {
+      deafMsRef.current = 0;
+      if (openTurnRef.current) {
+        hearingMsRef.current += HANDS_FREE_TIMING.inputCheckMs;
+        if (hearingMsRef.current >= INPUT_STEADY_MS) reopensRef.current = 0;
+        const { flatMs } = vadRef.current.input();
+        if (flatReopenedRef.current && flatMs !== null && flatMs >= HANDS_FREE_TIMING.flatInputMs) flatIsQuietRef.current = true;
+      }
+      const wanted = pendingScopeRef.current;
+      if (wanted) listenRef.current(wanted);
+      return;
+    }
+    hearingMsRef.current = 0;
+    if (fault === "context-stopped") vadRef.current.wake();
+    deafMsRef.current += HANDS_FREE_TIMING.inputCheckMs;
+    const canReturn = fault === "track-muted" || fault === "context-stopped";
+    if (canReturn && deafMsRef.current < HANDS_FREE_TIMING.inputGraceMs) return;
+    void reopenMicrophone(fault);
+  }, [inputFault, reopenMicrophone]);
+  const checkInputRef = useRef(checkInput);
+  checkInputRef.current = checkInput;
 
   /**
    * Cut one rolling chunk from the turn as it stands.
@@ -649,6 +809,14 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     if (stateRef.current === "paused" || stateRef.current === "session-lost" || stateRef.current === "microphone-unavailable") return;
     if (pageAudioRef.current || orchestratorHoldRef.current) return;
     if (openTurnRef.current) return;
+    // Never say "Listening" on a microphone that cannot hear. The turn is
+    // remembered, and opens as soon as the microphone is back.
+    if (reopeningRef.current || inputFault() !== null) {
+      pendingScopeRef.current = nextScope;
+      vadRef.current.wake();
+      return;
+    }
+    pendingScopeRef.current = null;
 
     const id = turnCounterRef.current + 1;
     turnCounterRef.current = id;
@@ -749,11 +917,14 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     } else {
       armDetector();
     }
-  }, [applyState, closeTurn, cutInterim, settleTurn, stopInterimTimer]);
+  }, [applyState, closeTurn, cutInterim, inputFault, settleTurn, stopInterimTimer]);
+  const listenRef = useRef(listen);
+  listenRef.current = listen;
 
   const finish = useCallback(() => closeTurn("manual"), [closeTurn]);
 
   const interrupt = useCallback((): boolean => {
+    pendingScopeRef.current = null;
     vadRef.current.setGated(true);
     const closed = closeTurn("interrupt");
     if (stateRef.current !== "session-lost") applyState("waiting");
@@ -793,6 +964,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     // up would be the app's own audio arriving as the learner's.
     vadRef.current.setGated(true);
     vadRef.current.stopWatchingRoom();
+    pendingScopeRef.current = null;
     orchestratorHoldRef.current = kind;
     closeTurn("abandoned");
     applyState(kind === "coach" ? "app-speaking" : "qari-playing");
@@ -808,6 +980,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const setPageAudio = useCallback((playing: boolean) => {
     if (playing) {
       pageAudioRef.current = true;
+      pendingScopeRef.current = null;
       vadRef.current.setGated(true);
       vadRef.current.stopWatchingRoom();
       closeTurn("abandoned");
@@ -824,6 +997,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     checkingRef.current = checking;
     if (checking) {
       vadRef.current.setGated(true);
+      pendingScopeRef.current = null;
       closeTurn("abandoned");
       applyState("checking");
       return;
@@ -833,6 +1007,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
 
   const pause = useCallback(() => {
     vadRef.current.setGated(true);
+    pendingScopeRef.current = null;
     // The orchestrator is disabled while paused and its run is cancelled
     // without a release; its hold must not outlive it.
     clearOrchestratorHold();
@@ -843,8 +1018,16 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   }, [applyState, clearOrchestratorHold, closeTurn]);
 
   const resume = useCallback(() => {
-    if (stateRef.current === "paused") applyState("waiting");
-  }, [applyState]);
+    if (stateRef.current !== "paused") return;
+    applyState("waiting");
+    // This runs inside the learner's press, which is when a phone allows the
+    // audio graph to start and the microphone to be asked for.
+    reopensRef.current = 0;
+    flatReopenedRef.current = false;
+    vadRef.current.wake();
+    const fault = inputFault();
+    if (fault === "track-ended" || fault === "track-muted") void reopenMicrophone(fault);
+  }, [applyState, inputFault, reopenMicrophone]);
 
   const stop = useCallback(() => {
     clearOrchestratorHold();
@@ -861,6 +1044,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
 
   const markSessionLost = useCallback(() => {
     vadRef.current.setGated(true);
+    pendingScopeRef.current = null;
     clearOrchestratorHold();
     forgetPlayback();
     closeTurn("abandoned");
@@ -875,7 +1059,17 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     activeRef.current = false;
   }, [releaseMicrophone]);
 
+  const inputDiagnostic = useCallback((): MicrophoneDiagnostic => {
+    const track = trackOf(streamRef.current);
+    return {
+      ...vadRef.current.input(),
+      track: !track ? "none" : track.readyState === "ended" ? "ended" : track.muted ? "muted" : "live",
+      ...diagnosticRef.current,
+    };
+  }, []);
+
   return {
+    inputDiagnostic,
     supported: continuousAudioSupported(),
     active,
     state,

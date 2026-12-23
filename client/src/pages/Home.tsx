@@ -81,7 +81,7 @@ import { findWordAudio } from "@/lib/wordAudio";
 import { quranWords } from "@/lib/quranWordMatch";
 import { useRecordingAudio } from "@/hooks/useRecordingAudio";
 import { HandsFreeTutor, type HandsFreeOption } from "@/components/HandsFreeTutor";
-import { useContinuousTutorAudio, continuousAudioSupported, type FinalisedTurn, type InterimTurnAudio } from "@/hooks/useContinuousTutorAudio";
+import { type MicrophoneDiagnostic, useContinuousTutorAudio, continuousAudioSupported, type FinalisedTurn, type InterimTurnAudio } from "@/hooks/useContinuousTutorAudio";
 import { useTutorPlaybackOrchestrator } from "@/hooks/useTutorPlaybackOrchestrator";
 import { normalizeRecordingMimeType } from "@/lib/recordingMimeType";
 import { useClientValidationWiring } from "@/hooks/useClientValidationWiring";
@@ -326,14 +326,19 @@ function reviewFitsAyah(review: RecitationFeedback, arabic: string): boolean {
  * Shows what happened on the last neural speech attempt in plain language.
  * Remove once the neural voice is confirmed working.
  */
-function NeuralVoiceDiagnosticBadge() {
+function NeuralVoiceDiagnosticBadge({ microphone }: { microphone: () => MicrophoneDiagnostic }) {
   const [diag, setDiag] = React.useState<NeuralDiagnostic | null>(null);
+  const [mic, setMic] = React.useState<MicrophoneDiagnostic | null>(null);
+  const microphoneRef = React.useRef(microphone);
+  microphoneRef.current = microphone;
   const [visible, setVisible] = React.useState(true);
 
   React.useEffect(() => {
     const interval = setInterval(() => {
       const current = getLastNeuralDiagnostic();
       setDiag((prev) => (current !== prev ? current : prev));
+      // Device state only, on this screen only: is the microphone able to hear?
+      if (current) setMic(microphoneRef.current());
     }, 500);
     return () => clearInterval(interval);
   }, []);
@@ -383,6 +388,13 @@ function NeuralVoiceDiagnosticBadge() {
       <div>Playback: {diag.playbackPath ?? "—"}</div>
       <div style={{ color: statusColor, fontWeight: "bold", marginTop: 4 }}>Result: {diag.outcome}</div>
       {diag.error ? <div style={{ color: "#fca5a5" }}>Error: {diag.error}</div> : null}
+      {mic ? (
+        <div style={{ marginTop: 4 }}>
+          Mic: {mic.track}, {mic.contextState ?? "no context"}
+          {mic.flatMs !== null && mic.flatMs >= 1_000 ? `, no signal ${Math.round(mic.flatMs / 1_000)}s` : ""}
+          <br />Mic reopened: {mic.reopened}{mic.lastFault ? ` (${mic.lastFault})` : ""}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1942,9 +1954,13 @@ export default function Home() {
   useEffect(() => {
     if (!microphoneIdle || !pageAudioResume) return;
     const notBefore = relistenNotBeforeRef.current;
-    const timer = setTimeout(() => {
+    let timer = setTimeout(function reopen() {
       relistenNotBeforeRef.current = null;
       continuousRef.current.listen(pageAudioResume);
+      // Refused while a recording is still being checked, for one: a single try
+      // then left the lesson closed for good. An opened microphone is no longer
+      // idle, which ends this.
+      timer = setTimeout(reopen, HANDS_FREE_TIMING.relistenMs);
     }, notBefore === null ? HANDS_FREE_TIMING.relistenMs : Math.max(0, notBefore - Date.now()));
     return () => clearTimeout(timer);
   }, [microphoneIdle, pageAudioResume]);
@@ -2221,7 +2237,7 @@ export default function Home() {
 
   return (
     <div className="sanctuary-shell">
-      <NeuralVoiceDiagnosticBadge />
+      <NeuralVoiceDiagnosticBadge microphone={continuous.inputDiagnostic} />
       <audio ref={audioRef} src={activeVerse?.audioUrl ?? undefined} preload="auto" onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={handleAudioEnded} onError={handleAudioError} />
       <aside className="app-rail" aria-label={t("nav.primaryLabel")}>
         <div className="rail-brand">
@@ -2417,7 +2433,7 @@ export default function Home() {
                   onMutedChange={setCoachMuted}
                   onStart={() => void startHandsFree()}
                   onPause={() => { continuous.pause(); tutor.sendIntent("pause"); }}
-                  onResume={() => { continuous.resume(); tutor.sendIntent("resume"); }}
+                  onResume={() => { playback.unlockAudio(); continuous.resume(); tutor.sendIntent("resume"); }}
                   onStop={() => { continuous.stop(); setHandsFreeOn(false); tutor.sendIntent("stop"); }}
                   onOption={runHandsFreeOption}
                 />

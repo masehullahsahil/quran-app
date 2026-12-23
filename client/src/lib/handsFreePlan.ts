@@ -357,6 +357,19 @@ export const HANDS_FREE_TIMING = {
    * ever acts when no plan did.
    */
   relistenMs: 1_500,
+  /** How often the open microphone is checked for being able to hear at all. */
+  inputCheckMs: 250,
+  /**
+   * How long a muted track or a stopped audio graph gets to come back by
+   * itself before the microphone is asked for again. Phones mute it for a
+   * moment around their own voice; some never give it back.
+   */
+  inputGraceMs: 500,
+  /**
+   * How long an open turn may carry exactly nothing — not a quiet room, no
+   * signal at all — before the microphone is asked for again, once.
+   */
+  flatInputMs: 2_500,
   /** How long to wait before telling the server again that the learner is back. */
   resumeRetryMs: 3_000,
   /** How long a trusted recording may take to start before it is given up on. */

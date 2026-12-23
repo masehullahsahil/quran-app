@@ -208,6 +208,39 @@ const lettersOf = (word: string) => word
   .replace(/[أإآٱ]/g, "ا");
 
 /**
+ * Whether a word that was not recognised is close enough to `expected` to show
+ * that the learner reached it: a joining و or ف in front, or one letter apart.
+ *
+ * Evidence of *place* only. It never makes a word count as recited, so it can
+ * hold an ayah back and can never complete one.
+ */
+export function resemblesArabicWord(expected: string, heard: string | null): boolean {
+  if (!heard) return false;
+  const said = lettersOf(heard).replace(/\u0670/g, "ا");
+  if (!said) return false;
+  // The small alif is written out in some words of a transcript and left out of
+  // others; which one is the recogniser's habit, not the learner's.
+  const letters = lettersOf(expected);
+  return [letters.replace(/\u0670/g, "ا"), letters.replace(/\u0670/g, "")].some((wanted) => (
+    wanted.length >= 4 && (
+      (/^[وف]/.test(said) && said.slice(1) === wanted) || withinOneLetter(wanted, said)
+    )
+  ));
+}
+
+function withinOneLetter(left: string, right: string): boolean {
+  if (Math.abs(left.length - right.length) > 1) return false;
+  let start = 0;
+  while (start < left.length && start < right.length && left[start] === right[start]) start += 1;
+  let end = 0;
+  while (
+    end < left.length - start && end < right.length - start &&
+    left[left.length - 1 - end] === right[right.length - 1 - end]
+  ) end += 1;
+  return Math.max(left.length, right.length) - start - end <= 1;
+}
+
+/**
  * Whether the attempt is exactly the rest of the ayah: an unbroken run ending on
  * the final word, starting no later than the word the learner was held on.
  *
@@ -282,6 +315,8 @@ function stay(
  *  4. Far more unexpected words than expected ones — treat as noise, hold.
  *  5. Enough of the expected ayah was recited, its final word was matched, and no
  *     run of words already recited past are unaccounted for — advance one ayah.
+ *  5b. A learner held on a word who comes back without it a second time is taught
+ *     that word instead of being asked to finish the ayah again.
  *  6. Otherwise the learner is part-way through: stay on the ayah and move the
  *     expected word to the first word not yet accounted for. A gap at the
  *     ayah's opening word never becomes a correction — the tracker fails
@@ -347,7 +382,13 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
     });
   }
 
-  const passedTheGap = firstGap <= total && lastMatched > firstGap;
+  // A later word heard almost right shows the learner went past the missing one
+  // just as an exact one does, as long as nothing at all was heard in its place.
+  const reachedNearly = gapWord?.status === "missing" && alignment.expectedWords.some((word) => (
+    word.status === "review" && word.wordIndex !== null && word.wordIndex > firstGap &&
+    resemblesArabicWord(word.expected, word.heard) && !resemblesArabicWord(gapWord.expected, word.heard)
+  ));
+  const passedTheGap = firstGap <= total && (lastMatched > firstGap || reachedNearly);
   const sufficient = finishesFromHere || (
     coverage >= ADVANCE_COVERAGE &&
     maxGapRun <= MAX_GAP_RUN &&
@@ -442,12 +483,24 @@ export function followRecitation(input: VerseFollowingInput): VerseFollowingResu
     });
   }
 
+  // 5b. Held on this very word already, and here again without it: having been
+  // asked to finish did not help, so asking the same again would only loop. Only
+  // for a learner who recited right up to it, and then either is near the end or
+  // went on with something that was not recognised. A learner taking a breath in
+  // the middle of a long ayah does neither.
+  const heldHereBefore = position.attemptsOnCurrentAyah > 0 && position.expectedWordIndex === firstGap;
+  const recitedUpToIt = firstGap > 1 && lastMatched === firstGap - 1;
+  const wentOn = alignment.extraWords.length > 0
+    || alignment.expectedWords.some((word) => word.status === "review" && (word.wordIndex ?? 0) >= firstGap);
+  const missedAgain = correctionFocus !== null && heldHereBefore && recitedUpToIt && (nearEnd || wentOn);
+  const needsCorrection = passedTheGap || missedAgain;
+
   // 6. Part-way through the ayah. A gap the learner has already recited past is a
   // mistake to return to; a gap at the end simply means they stopped there.
   return stay(position, {
-    state: passedTheGap ? "correcting" : "following",
+    state: needsCorrection ? "correcting" : "following",
     evidence: coverage >= PARTIAL_COVERAGE ? "partial" : "weak",
-    reason: passedTheGap ? "mistake_to_correct" : "partial_progress",
+    reason: needsCorrection ? "mistake_to_correct" : "partial_progress",
     expectedWordIndex: nextExpectedWord,
     correctionFocus,
     totalAyahs,

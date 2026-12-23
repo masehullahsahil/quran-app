@@ -82,6 +82,8 @@ type LiveControl = {
   /** Answer every tutor and live request with this error. */
   refuse?: { code: string; retryAfterSeconds?: number };
   turnDelayMs?: number;
+  /** Hold the answer to a finished recording this long. */
+  reviewDelayMs?: number;
   fault?: { mode: "unreachable" | "lost-response"; remaining: number };
 };
 const callerRef: { current: ReturnType<typeof import("../../../server/routers")["appRouter"]["createCaller"]> | null } = { current: null };
@@ -132,6 +134,10 @@ vi.mock("@/lib/trpc", () => {
       // real network this is ordinary; in process it has to be asked for.
       if (name === "tutor.turn" && control?.turnDelayMs) {
         await new Promise((resolve) => setTimeout(resolve, control.turnDelayMs));
+      }
+
+      if (name === "recitation.evaluateWithTutor" && control?.reviewDelayMs) {
+        await new Promise((resolve) => setTimeout(resolve, control.reviewDelayMs));
       }
 
       // The transport fault, injected around the real route.
@@ -254,7 +260,30 @@ function context(): TrpcContext {
 const played: string[] = [];
 /** Every sentence handed to the speech synthesiser. */
 const spokenText: string[] = [];
-const tracks: { stopped: boolean }[] = [];
+type FakeTrack = { stopped: boolean; muted: boolean; silent: boolean; readyState: "live" | "ended"; stop: () => void };
+const tracks: FakeTrack[] = [];
+/**
+ * What the phone does to the microphone when its own voice speaks.
+ *
+ * `mutes-track`: iOS mutes the live track and does not give it back; only a new
+ * request for the microphone does. `interrupts-context`: the audio graph stops
+ * running until it is resumed. `kills-context`: it never runs again.
+ * `cuts-signal`: everything reports itself healthy and nothing arrives.
+ */
+let phoneVoice: "harmless" | "mutes-track" | "interrupts-context" | "kills-context" | "cuts-signal" = "harmless";
+const contexts: FakeAudioContext[] = [];
+/** The browser will not hand the microphone over. */
+let microphoneRefused = false;
+function phoneSpoke() {
+  if (phoneVoice === "mutes-track") for (const track of tracks) track.muted = true;
+  if (phoneVoice === "cuts-signal") for (const track of tracks) track.silent = true;
+  if (phoneVoice === "interrupts-context" || phoneVoice === "kills-context") {
+    for (const context of contexts) {
+      if (context.state === "running") context.state = "interrupted";
+      if (phoneVoice === "kills-context") context.dead = true;
+    }
+  }
+}
 let inputLevel = 0;
 let clock = 0;
 /** Interval timers, with their own periods, driven by `pump`. */
@@ -264,8 +293,15 @@ let nextTimerId = 1;
 class FakeAnalyser {
   fftSize = 1024;
   smoothingTimeConstant = 0.6;
+  constructor(private context: FakeAudioContext) {}
+  /** A muted track, or a graph that is not running, carries only silence. */
+  private hears() {
+    const { state, track } = this.context;
+    return state === "running" && (track === null || (!track.muted && !track.silent && !track.stopped));
+  }
+  getFloatTimeDomainData(buffer: Float32Array) { buffer.fill(this.hears() ? inputLevel : 0); }
   getByteTimeDomainData(buffer: Uint8Array) {
-    const amplitude = Math.round(inputLevel * 128);
+    const amplitude = this.hears() ? Math.round(inputLevel * 128) : 0;
     for (let index = 0; index < buffer.length; index += 1) {
       buffer[index] = 128 + (index % 2 === 0 ? amplitude : -amplitude);
     }
@@ -273,10 +309,17 @@ class FakeAnalyser {
   disconnect() {}
 }
 class FakeAudioContext {
-  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-  createAnalyser() { return new FakeAnalyser(); }
-  resume() { return Promise.resolve(); }
-  close() { return Promise.resolve(); }
+  state = "running";
+  dead = false;
+  track: FakeTrack | null = null;
+  constructor() { contexts.push(this); }
+  createMediaStreamSource(stream: { getTracks: () => FakeTrack[] }) {
+    this.track = stream.getTracks()[0] ?? null;
+    return { connect() {}, disconnect() {} };
+  }
+  createAnalyser() { return new FakeAnalyser(this); }
+  resume() { if (!this.dead && this.state !== "closed") this.state = "running"; return Promise.resolve(); }
+  close() { this.state = "closed"; return Promise.resolve(); }
 }
 class FakeAudio {
   src = ""; currentTime = 0; playbackRate = 1; volume = 1;
@@ -406,6 +449,9 @@ beforeEach(async () => {
   played.length = 0;
   spokenText.length = 0;
   tracks.length = 0;
+  contexts.length = 0;
+  phoneVoice = "harmless";
+  microphoneRefused = false;
   transcribed.length = 0;
   transcripts = [];
   inputLevel = 0;
@@ -452,6 +498,7 @@ beforeEach(async () => {
   (globalThis as { speechSynthesis?: unknown }).speechSynthesis = {
     speak: (utterance: { text?: string; onend?: (() => void) | null }) => {
       spokenText.push(utterance?.text ?? "");
+      phoneSpoke();
       utterance?.onend?.();
     },
     cancel: () => {}, getVoices: () => [{ lang: "en-US", name: "Test English" }],
@@ -465,9 +512,13 @@ beforeEach(async () => {
   Object.defineProperty(navigator, "mediaDevices", {
     value: {
       getUserMedia: async () => {
-        const track = { stopped: false };
+        if (microphoneRefused) throw new Error("NotAllowedError");
+        const track: FakeTrack = {
+          stopped: false, muted: false, silent: false, readyState: "live",
+          stop() { track.stopped = true; track.readyState = "ended"; },
+        };
         tracks.push(track);
-        return { getTracks: () => [{ stop: () => { track.stopped = true; } }] };
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
       },
     },
     configurable: true, writable: true,
@@ -1511,4 +1562,87 @@ describe("the last word is missing, and the learner comes back for it", () => {
     await say(LAST_WORD);
     expect(await until(() => shownAyah() === "03")).toBe(true);
   });
+
+  it("teaches the skipped word when the last one comes back joined to its و", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    // رب left out, as a transcriber really writes it.
+    await say("الحمد لله والعالمين");
+    expect(await until(() => played.includes(WORD_AUDIO_URL))).toBe(true);
+    expect(spokenText).toContain(normalizeForSpeech(en.strings["tutor.wordMissed"]));
+    expect(spokenText).not.toContain(prompt());
+    expect(shownAyah()).toBe("02");
+  });
+
+  it("teaches the last word instead of asking for it a second time", async () => {
+    await stopBeforeTheLastWord();
+    expect(await until(listening)).toBe(true);
+    expect(spokenText).toContain(prompt());
+    const asked = spokenText.length;
+    await say(WITHOUT_LAST);
+    expect(await until(() => played.some((url) => url.endsWith("001_002_004.mp3")))).toBe(true);
+    expect(spokenText.slice(asked)).not.toContain(prompt());
+    expect(shownAyah()).toBe("02");
+  });
+
+  /* Phone retest, 22 Dec night: the neural voice answered 501, so the phone's
+     own voice spoke, and the microphone never heard the learner again. */
+
+  it.each(["mutes-track", "interrupts-context", "kills-context", "cuts-signal"] as const)(
+    "still hears the learner after the phone's own voice speaks (%s)",
+    async (effect) => {
+      phoneVoice = effect;
+      await stopBeforeTheLastWord();
+      expect(spokenText).toContain(prompt());
+      await until(listening);
+      await pump(3_200, QUIET);
+      await until(listening);
+
+      await click(controlButton("handsfree.pause"));
+      await click(controlButton("handsfree.resume"));
+      expect(await until(() => spokenText.includes(normalizeForSpeech(en.strings["handsfree.carryOn"])))).toBe(true);
+      await until(listening);
+      await pump(3_200, QUIET);
+      expect(await until(listening)).toBe(true);
+      await say(LAST_WORD);
+      expect(await until(() => shownAyah() === "03")).toBe(true);
+      // Never two microphones at once: every one given up was released.
+      expect(tracks.filter((track) => !track.stopped)).toHaveLength(1);
+    }, 15_000);
+
+  it("offers Carry on when the browser will not give the microphone back, and that press works", async () => {
+    phoneVoice = "mutes-track";
+    await stopBeforeTheLastWord();
+    microphoneRefused = true;
+    await until(listening);
+    await pump(2_000, QUIET);
+    // Not "Listening" to a dead microphone: the press that can reopen it.
+    expect(await until(() => Boolean(controlButton("handsfree.resume")))).toBe(true);
+    microphoneRefused = false;
+    phoneVoice = "harmless";
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 6_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 15_000);
+
+  it("keeps trying to listen when Carry on is pressed while a recording is still being checked", async () => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    transcripts = [WITHOUT_LAST, WITHOUT_LAST, WITHOUT_LAST];
+    // Longer than Carry on, its sentence and the first try at listening again.
+    control().reviewDelayMs = 4_000;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    await click(controlButton("handsfree.pause"));
+    await click(controlButton("handsfree.resume"));
+    expect(listening()).toBe(false);
+    expect(await until(listening, 8_000)).toBe(true);
+    // The recording that was being checked belongs to before the pause.
+    control().reviewDelayMs = 0;
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
 });
