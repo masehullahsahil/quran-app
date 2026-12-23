@@ -84,6 +84,8 @@ type LiveControl = {
   turnDelayMs?: number;
   /** Hold the answer to a finished recording this long. */
   reviewDelayMs?: number;
+  /** The server no longer has the lesson the next finished recording names. */
+  reviewLost?: boolean;
   fault?: { mode: "unreachable" | "lost-response"; remaining: number };
 };
 const callerRef: { current: ReturnType<typeof import("../../../server/routers")["appRouter"]["createCaller"]> | null } = { current: null };
@@ -138,6 +140,10 @@ vi.mock("@/lib/trpc", () => {
 
       if (name === "recitation.evaluateWithTutor" && control?.reviewDelayMs) {
         await new Promise((resolve) => setTimeout(resolve, control.reviewDelayMs));
+      }
+      if (name === "recitation.evaluateWithTutor" && control?.reviewLost) {
+        control.reviewLost = false;
+        input = { ...input, session: { ...(input.session as object), sessionId: crypto.randomUUID() } };
       }
 
       // The transport fault, injected around the real route.
@@ -1550,6 +1556,24 @@ describe("the last word is missing, and the learner comes back for it", () => {
     await say("الحمد لله رب العالمين");
     expect(await until(() => shownAyah() === "03")).toBe(true);
   });
+
+  it("keeps the new lesson when an old recording's answer says its lesson is gone", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    control().reviewDelayMs = 2_000;
+    control().reviewLost = true;
+    const reviews = callsTo("recitation.evaluateWithTutor").length;
+    await say(LAST_WORD);
+    expect(await until(() => callsTo("recitation.evaluateWithTutor").length > reviews)).toBe(true);
+    await click(controlButton("handsfree.stop"));
+    await startLiveTutor();
+    expect(await until(() => control().reviewLost === false, 4_000)).toBe(true);
+    control().reviewDelayMs = 0;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    expect(await until(listening)).toBe(true);
+    await say("الحمد لله رب العالمين");
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
 
   it("listens again when the lesson moved on without this screen", async () => {
     await stopBeforeTheLastWord();

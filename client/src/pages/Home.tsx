@@ -1202,7 +1202,11 @@ export default function Home() {
           attempt: { audioBase64, mimeType, learningLevel, uiLanguage, attemptScope },
         });
         trace.responded("tutor", handoff);
-        if (handoff.tutor.status === "lost" && handsFreeOnRef.current) {
+        // A `lost` that arrives after this lesson was replaced is about the old
+        // one, and must not end the lesson the learner is in now.
+        const lost = handoff.tutor.status === "lost";
+        const lessonReplaced = tutorRef.current.reference?.sessionId !== tutorReference.sessionId;
+        if (lost && !lessonReplaced && handsFreeOnRef.current) {
           // Hands-free, and the server no longer has this lesson (it
           // expired). Fail closed into the reconnect state: capture stops,
           // nothing is applied, the Quran does not move, and the panel stays
@@ -1216,7 +1220,7 @@ export default function Home() {
         }
         // The lesson moved, or did not, on the server. Either way this is the
         // answer and the page does not second-guess it.
-        tutorRef.current.applyHandoff(handoff.tutor);
+        if (!(lost && lessonReplaced)) tutorRef.current.applyHandoff(handoff.tutor);
         if (!handoff.recitation) {
           // The session was stale, lost, or the attempt did not fit it. No
           // review is shown, no progress is written, and the Quran does not

@@ -255,6 +255,9 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
             (error as { data?: { code?: unknown } } | null)?.data?.code === "SERVICE_UNAVAILABLE";
           return null;
         });
+      // `lost` names no lesson. Arriving late, about one that has since been
+      // replaced, it says nothing about the lesson open now and must not end it.
+      if (answer?.status === "lost" && sessionRef.current?.sessionId !== session.sessionId) return null;
       return answer;
     },
     [advance],

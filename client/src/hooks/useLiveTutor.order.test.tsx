@@ -12,10 +12,11 @@ import { useLiveTutor, type LiveTutorController } from "./useLiveTutor";
 
 type Turn = { session: { sessionId: string; revision: number }; event: { type: string; intent: string } };
 const sent: Array<Turn & { answer: (value: unknown) => void }> = [];
-const session = (revision: number) => ({ sessionId: "s", revision, status: "active" });
+const session = (revision: number, sessionId = "s") => ({ sessionId, revision, status: "active" });
+let opened = 0;
 
 vi.mock("@/lib/trpc", () => {
-  const startMutation = { mutateAsync: () => Promise.resolve({ session: session(1), action: {} }) };
+  const startMutation = { mutateAsync: () => Promise.resolve({ session: session(1, opened++ ? "replacement" : "s"), action: {} }) };
   const turnMutation = {
     mutateAsync: (input: Turn) => new Promise((answer) => { sent.push({ ...input, answer }); }),
   };
@@ -34,6 +35,7 @@ const intents = () => sent.map((turn) => turn.event.intent);
 beforeEach(async () => {
   vi.useFakeTimers();
   sent.length = 0;
+  opened = 0;
   root = createRoot(document.createElement("div"));
   await act(async () => { root.render(<Probe />); });
 });
@@ -86,4 +88,22 @@ it("stops being busy when a request hangs, so a lost Carry on can be asked again
   expect(intents()).toEqual(["resume", "resume"]);
   expect(tutor.busy).toBe(false);
   expect(tutor.reference?.revision).toBe(2);
+});
+
+it("ignores a late `lost` about a lesson that has been replaced", async () => {
+  act(() => tutor.sendIntent("stop"));
+  await wait(4_500);
+  let started: Promise<unknown> = Promise.resolve();
+  act(() => { started = tutor.startLesson(); });
+  await wait(0);
+  sent[1].answer({ status: "lost", session: null, action: null });
+  await wait(0);
+  sent[2].answer({ status: "updated", session: session(2, "replacement"), action: {} });
+  await act(async () => { await started; });
+  expect(tutor.reference).toEqual({ sessionId: "replacement", revision: 2 });
+
+  sent[0].answer({ status: "lost", session: null, action: null });
+  await wait(0);
+  expect(tutor.status).toBe("updated");
+  expect(tutor.reference).toEqual({ sessionId: "replacement", revision: 2 });
 });
