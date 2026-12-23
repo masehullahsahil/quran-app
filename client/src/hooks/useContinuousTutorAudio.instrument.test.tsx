@@ -18,6 +18,7 @@ import {
   type ContinuousTutorAudio,
   type FinalisedTurn,
 } from "./useContinuousTutorAudio";
+import type { ShadowCaptureEvent } from "@/shadow/shadowTap";
 import { INSTRUMENTATION_SCHEMA } from "@/lib/validationCapture";
 
 /* -------------------------------------------------------------- the fakes */
@@ -82,6 +83,7 @@ const instrumented: Instrumented[] = [];
 let container: HTMLDivElement;
 let root: Root;
 let withInstrument = true;
+let shadow: ShadowCaptureEvent[] | null = null;
 
 const onInstrument: CaptureInstrumentFn = (kind, details, ids) => {
   instrumented.push({ kind, details, attemptId: ids.attemptId });
@@ -91,6 +93,7 @@ function Harness() {
   controller = useContinuousTutorAudio({
     onTurn: (turn) => submitted.push(turn),
     onInstrument: withInstrument ? onInstrument : undefined,
+    onShadowCapture: shadow ? (event) => shadow!.push(event) : undefined,
   });
   return null;
 }
@@ -116,6 +119,7 @@ beforeEach(() => {
   micInput.speech = false;
   micInput.amplitude = undefined;
   withInstrument = true;
+  shadow = null;
   Object.defineProperty(window, "MediaRecorder", { value: FakeRecorder, configurable: true, writable: true });
   (globalThis as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
   (window as unknown as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
@@ -715,5 +719,20 @@ describe("a restart forgets the previous session's playback", () => {
     // The same sound, with the app's playback just ended and the room loud
     // through the open, is the bounded tail case: not submitted.
     expect(submitted).toHaveLength(0);
+  });
+});
+
+describe("the staff shadow's view of a turn", () => {
+  it("is told when it opened, when the learner could be heard, and when it closed", async () => {
+    shadow = [];
+    await mount();
+    await act(async () => { controller.listen("ayah"); });
+    const turnId = controller.turnId;
+    await reciteThenPause();
+    expect(shadow.map((event) => event.type)).toEqual(["turn-opened", "turn-armed", "turn-closed"]);
+    expect(shadow.every((event) => event.turnId === turnId)).toBe(true);
+    expect(shadow[0]).toMatchObject({ scope: "ayah" });
+    // The microphone already open, never a second one.
+    expect((shadow[0] as { audio: unknown }).audio).not.toBeNull();
   });
 });

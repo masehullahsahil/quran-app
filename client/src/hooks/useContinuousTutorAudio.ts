@@ -56,6 +56,7 @@
  * stop capture instantly while the recorder finishes flushing into a turn
  * nobody will ever read.
  */
+import type { ShadowCaptureEvent } from "@/shadow/shadowTap";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useVoiceActivity, voiceActivitySupported } from "./useVoiceActivity";
 import { HANDS_FREE_TIMING } from "@/lib/handsFreePlan";
@@ -144,6 +145,12 @@ export type UseContinuousTutorAudioInput = {
    * Unset outside a staff validation run; never changes capture behavior.
    */
   onInstrument?: CaptureInstrumentFn;
+  /**
+   * The staff-only shadow listener's view of the same microphone: a turn
+   * opened, the app's echo has cleared, a turn closed. Unset for learners.
+   * Nothing comes back from it, and it never changes capture behavior.
+   */
+  onShadowCapture?: (event: ShadowCaptureEvent) => void;
 };
 
 export type CaptureInstrumentKind = "vad.turnOpened" | "vad.turnEnded" | "capture.turnSettled";
@@ -462,6 +469,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     const effective: TurnEndReason = reason === "manual" && !learnerSpoke ? "abandoned" : reason;
     turn.endReason = effective;
     turn.submit = effective === "silence" || effective === "max-turn" || effective === "manual";
+    callbacks.current.onShadowCapture?.({ type: "turn-closed", turnId: turn.turnId });
     emitAttemptTrace(callbacks.current.onAttemptTrace, {
       stage: "capture.finalized",
       path: "final",
@@ -896,11 +904,18 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     setScope(nextScope);
     setTurnId(turn.turnId);
     applyState("learner-listening");
+    callbacks.current.onShadowCapture?.({
+      type: "turn-opened", turnId: turn.turnId, scope: nextScope, audio: vadRef.current.audioGraph(),
+    });
     const config = voiceActivityConfigFor(nextScope);
     const armDetector = (replay: VoiceActivitySample[] = []) => {
       if (openTurnRef.current !== turn) return;
       turn.cancelDrain = null;
       turn.armed = true;
+      callbacks.current.onShadowCapture?.({
+        type: "turn-armed", turnId: turn.turnId,
+        replayMs: replay.length ? replay[replay.length - 1].atMs - replay[0].atMs + config.frameMs : 0,
+      });
       stopInterimTimer();
       if (nextScope === "ayah" && callbacks.current.onInterim) {
         interimTimerRef.current = setInterval(cutInterim, interimPaceRef.current);

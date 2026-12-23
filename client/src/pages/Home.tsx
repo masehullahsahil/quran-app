@@ -5,7 +5,7 @@
 // The default import keeps this renderable in a test: the app's build uses the
 // automatic JSX runtime, while the test transform falls back to the classic one
 // (tsconfig sets `jsx: "preserve"`), where JSX needs React in scope.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -83,6 +83,7 @@ import { findWordAudio } from "@/lib/wordAudio";
 import { quranWords } from "@/lib/quranWordMatch";
 import { useRecordingAudio } from "@/hooks/useRecordingAudio";
 import { HandsFreeTutor, type HandsFreeOption } from "@/components/HandsFreeTutor";
+import { tilawaShadowAllowed, useShadowTap } from "@/shadow/shadowTap";
 import { type MicrophoneDiagnostic, useContinuousTutorAudio, continuousAudioSupported, type FinalisedTurn, type InterimTurnAudio } from "@/hooks/useContinuousTutorAudio";
 import { useTutorPlaybackOrchestrator } from "@/hooks/useTutorPlaybackOrchestrator";
 import { normalizeRecordingMimeType } from "@/lib/recordingMimeType";
@@ -258,6 +259,11 @@ const tabs: Array<{ id: View; labelKey: StringKey; captionKey: StringKey; icon: 
 
 // Two levels, not three: reading connected text is the Study department's job,
 // so the letters-and-joining work stays in Qaida and recitation rules in Tajweed.
+/** Null, and absent from the build, unless the build asked for it. */
+const TilawaShadowPanel = import.meta.env.VITE_TILAWA_SHADOW === "1"
+  ? lazy(() => import("@/shadow/TilawaShadowPanel"))
+  : null;
+
 const learningLevels: Array<{ id: LearningLevel; order: string; arabic: string; titleKey: StringKey; summaryKey: StringKey; cueKey: StringKey }> = [
   { id: "qaida", order: "01", arabic: "القاعدة", titleKey: "learn.level.qaida", summaryKey: "learn.level.qaidaSummary", cueKey: "learn.level.qaidaCue" },
   { id: "tajweed", order: "02", arabic: "التجويد", titleKey: "learn.level.tajweed", summaryKey: "learn.level.tajweedSummary", cueKey: "learn.level.tajweedCue" },
@@ -612,6 +618,10 @@ export default function Home() {
   const transcriptDiagnostics = useTranscriptDiagnostics(
     transcriptDiagnosticsOn ? me.data?.id ?? null : previewDiagnosticsOn() ? me.data?.id ?? 0 : null,
   );
+  // Staff only: a second listener that is told about turns and decides nothing.
+  // The compile-time check keeps it out of a build that did not ask for it.
+  const shadowTap = useShadowTap(TilawaShadowPanel !== null
+    && tilawaShadowAllowed(import.meta.env.VITE_TILAWA_SHADOW, me.data?.role));
   const syncProgress = trpc.learner.syncProgress.useMutation();
   const syncQaidaProgress = trpc.learner.syncQaidaProgress.useMutation();
   const recordMemorizationAttempt = trpc.learner.recordMemorizationAttempt.useMutation();
@@ -1297,6 +1307,7 @@ export default function Home() {
         correctionSession: rawReview.correctionSession ?? null,
       };
       setReviewedAttempt({ surah: surahNumber, ayah: activeVerse.number, review, outcome: attemptOutcome, revision: attemptRevision });
+      if (turnId) shadowTap?.emit({ type: "reviewed", turnId, following: review.verseFollowing });
       transcriptDiagnostics.record({
         surah: surahNumber,
         ayah: activeVerse.number,
@@ -1864,6 +1875,7 @@ export default function Home() {
     onTurn: handleFinalisedTurn,
     onAttemptTrace: validationWiring.traceAttempt,
     onInstrument: validationWiring.instrumentCapture,
+    onShadowCapture: shadowTap?.emit,
     onInterim: handleInterimAudioRef,
     onUnavailable: handleMicrophoneUnavailable,
     /**
@@ -2037,6 +2049,7 @@ export default function Home() {
   const recordInterruption = validationWiring.recordInterruption;
   const handleLiveEvent = useCallback((event: LiveTutorServerEvent, meta?: LiveAnswerMeta) => {
     if (interruptsCapture(event)) {
+      const interruptedTurnId = shadowTap ? continuousRef.current?.turnId ?? null : null;
       // Server authority. Capture stops now, mid-word, and the partial audio is
       // discarded rather than submitted — the server has already decided, and
       // asking it the same question again could produce a second answer.
@@ -2047,6 +2060,7 @@ export default function Home() {
       const captureClosedAtMs = recordInterruption ? Date.now() : 0;
       tutorRef.current.applyHandoff(interruptHandoff(event));
       recordInterruption?.({ omission: event.omission, meta, captureClosedAtMs, captureWasOpen });
+      if (interruptedTurnId) shadowTap?.emit({ type: "interrupted", turnId: interruptedTurnId, omission: event.omission });
       return;
     }
     if (event.type === "lost") {
@@ -2058,7 +2072,7 @@ export default function Home() {
     // and disappear will stop and correct something that was right, and a
     // duplicate chunk is not news. While the server is still deciding, the
     // screen goes on saying "Listening."
-  }, [recordInterruption]);
+  }, [recordInterruption, shadowTap]);
 
   const liveStream = useLiveRecitationStream({
     enabled: handsFreeOn && continuous.active,
@@ -2709,6 +2723,14 @@ export default function Home() {
           {view === "memorise" && (!activeVerse ? contentFallback : <div className="memory-layout"><div className="memory-topline"><span className="eyebrow">{t("memorise.eyebrow")}</span><span>{t("memorise.place", { number: activeVerse.number, total: ayahs.length })}</span></div><div className="memory-review-panel"><div><span className="eyebrow">{t("memory.practiceNext")}</span><strong>{reviewSummary.nextRecommended ? t("memory.nextIs", { surah: reviewSummary.nextRecommended.surah, ayah: reviewSummary.nextRecommended.ayah }) : t("memory.startNew")}</strong></div><small>{t("memory.overview", { due: reviewSummary.dueToday.length, weak: reviewSummary.weakAyat.length, strong: reviewSummary.strongOrMasteredCount })}</small></div><p className="memory-prompt">{t("memorise.prompt")}</p><div className={`memory-verse ${covered ? "is-covered" : ""}`} lang="ar" dir="rtl">{covered ? <span className="covered-copy">{t("memorise.covered")}</span> : activeVerse.arabic}</div><p className="memory-meaning">{showTranslation ? activeVerse.translation ?? "" : t("memorise.meaningHidden")}</p><div className="memory-actions"><button type="button" className="quiet-action" onClick={() => setCovered((current) => !current)}>{covered ? <BookOpen size={17} /> : <Sparkles size={17} />}{t(covered ? "memorise.reveal" : "memorise.cover")}</button><button type="button" className="quiet-action" onClick={() => setShowTranslation((current) => !current)}><RotateCcw size={17} /> {t("memorise.toggleMeaning")}</button><button type="button" className="quiet-action" onClick={() => setView("study")}><Mic size={17} /> {t("memorise.practise")}</button></div><div className="memory-steps">{ayahs.map((verse) => <button type="button" key={verse.verseKey} onClick={() => selectVerse(verse.number)} className={selectedVerse === verse.number ? "step is-active" : "step"} aria-label={t("memorise.practiseAyah", { number: verse.number })}><span>{verse.number}</span></button>)}</div></div>)}
         </section>
         <div className="page-controls"><button type="button" className="surah-beginning" onClick={goToSurahBeginning} disabled={!previousVerse}><RotateCcw size={16} /> {t("reader.surahBeginning")}</button><button type="button" onClick={() => moveVerse(-1)} disabled={!previousVerse}><ArrowLeft size={16} /> {t("reader.previousAyah")}</button><span>{surahLabel} · {activeVerse?.number ?? "—"}/{ayahs.length || "—"}</span><button type="button" onClick={() => moveVerse(1)} disabled={!nextVerse}>{t("reader.nextAyah")} <ArrowRight size={16} /></button></div>
+        {TilawaShadowPanel && shadowTap && <Suspense fallback={null}><TilawaShadowPanel
+          tap={shadowTap}
+          tutorOpen={handsFreeOn}
+          surah={surahNumber}
+          ayah={activeVerse?.number ?? null}
+          arabic={activeVerse?.arabic ?? ""}
+          fromWord={position.expectedWordIndex}
+        /></Suspense>}
       </main>
 
       {panelOpen && <div className="panel-backdrop" aria-hidden="true" onClick={closePanel} />}

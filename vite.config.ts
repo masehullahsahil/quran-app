@@ -34,6 +34,24 @@ function vitePluginOptionalAnalytics(env: AnalyticsEnv): Plugin {
   };
 }
 
+/**
+ * Keeps the staff-only Tilawa listener out of a build that did not ask for it.
+ *
+ * Vite writes a worker's files as soon as it reads the code that starts it,
+ * even when that code is then dropped as unreachable. So the panel is replaced
+ * by nothing before it is read.
+ */
+function vitePluginTilawaShadow(enabled: boolean): Plugin {
+  const empty = "\0tilawa-shadow-off";
+  return {
+    name: "tilawa-shadow",
+    apply: "build",
+    enforce: "pre",
+    resolveId: (id) => (!enabled && id.endsWith("/shadow/TilawaShadowPanel") ? empty : null),
+    load: (id) => (id === empty ? "export default null;" : null),
+  };
+}
+
 export default defineConfig(({ command, mode }) => {
   const projectRoot = import.meta.dirname;
   const env = { ...process.env, ...loadEnv(mode, projectRoot, "") };
@@ -42,6 +60,7 @@ export default defineConfig(({ command, mode }) => {
     react(),
     tailwindcss(),
     vitePluginOptionalAnalytics(env),
+    vitePluginTilawaShadow(env.VITE_TILAWA_SHADOW === "1"),
     ...(isBuild ? [] : [jsxLocPlugin()]),
   ];
 
@@ -58,8 +77,13 @@ export default defineConfig(({ command, mode }) => {
         "@shared": path.resolve(projectRoot, "shared"),
         "@locales": path.resolve(projectRoot, "locales"),
         "@assets": path.resolve(projectRoot, "attached_assets"),
+        // Tilawa imports ONNX Runtime's largest build. The model runs on WASM
+        // only, and the WASM-only build is half the download. This variant loads
+        // its runtime from our Tilawa folder instead of bundling a second copy.
+        "onnxruntime-web/all": path.resolve(projectRoot, "node_modules/onnxruntime-web/dist/ort.wasm.min.mjs"),
       },
     },
+    worker: { format: "es" },
     envDir: path.resolve(projectRoot),
     root: path.resolve(projectRoot, "client"),
     publicDir: path.resolve(projectRoot, "client", "public"),

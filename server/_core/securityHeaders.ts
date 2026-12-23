@@ -22,7 +22,9 @@ export const CSP_REPORT_PATH = "/api/csp-report";
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self'",
+  // 'wasm-unsafe-eval' lets the staff-only Tilawa worker compile WebAssembly. It
+  // does not allow eval of script.
+  "script-src 'self' 'wasm-unsafe-eval'",
   // Radix, sonner and framer-motion set inline style attributes.
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",

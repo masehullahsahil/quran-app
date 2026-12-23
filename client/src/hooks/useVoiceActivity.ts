@@ -92,6 +92,8 @@ export type VoiceActivityController = {
   };
   /** The detector's current state, for a caller's own fail-closed checks. */
   snapshot: () => VoiceActivityState;
+  /** The open microphone's own graph, for a second listener on it. Null when closed. */
+  audioGraph: () => { context: AudioContext; source: AudioNode } | null;
   /**
    * Sample the room (never the detector) from the moment app playback ends
    * until the next `awaitQuiet` reads it: whether the app's sound was still
@@ -330,6 +332,9 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
   }, [stopTimer, stopWatchingRoom]);
 
   const snapshot = useCallback(() => stateRef.current, []);
+  const audioGraph = useCallback(() => (
+    contextRef.current && sourceRef.current ? { context: contextRef.current, source: sourceRef.current } : null
+  ), []);
 
 
   const awaitQuiet = useCallback((
@@ -448,7 +453,7 @@ export function useVoiceActivity(input: UseVoiceActivityInput): VoiceActivityCon
   useEffect(() => stopWatchingRoom, [stopWatchingRoom]);
 
   return {
-    supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, awaitQuiet,
+    supported: voiceActivitySupported(), phase, level, attach, arm, disarm, setGated, release, snapshot, audioGraph, awaitQuiet,
     watchRoom, stopWatchingRoom, wake, input: readInput,
   };
 }
