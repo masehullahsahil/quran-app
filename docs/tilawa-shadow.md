@@ -4,6 +4,10 @@ A staff-only silent test. [Tilawa](https://github.com/yazinsai/tilawa) listens t
 the same turns as the hands-free tutor, on the device, and its answers appear in
 one staff panel beside the tutor's. It decides nothing.
 
+**What it measures: word following only.** A pass here says nothing about letters or
+tajweed. It is stage 0 of the [roadmap](roadmap.md), whose goal is live correction of
+every letter and tajweed rule.
+
 Background: [architecture study](architecture-study-dec-2026.md). Licences and
 credits: [third-party notices](third-party/tilawa.md).
 

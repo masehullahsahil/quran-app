@@ -86,6 +86,11 @@ OpenAI transcription stays as the fallback for unsupported devices.
 
 ## Build plan
 
+> **Replaced as the plan by the [roadmap](roadmap.md).** Word following is the first step, not the
+> goal, and pronunciation does not start with a learner-facing "listen closely" note. Nothing about
+> letters or tajweed reaches a learner until it has passed a qualified-reviewer benchmark. The text
+> below is kept as the study wrote it.
+
 ### Phase 1: silent test
 - Add Tilawa behind a staff-only switch. It listens beside the current tutor and changes nothing on screen.
 - Record both answers for each attempt.
