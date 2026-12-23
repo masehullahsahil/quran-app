@@ -4,6 +4,10 @@ A staff-only silent test. [Tilawa](https://github.com/yazinsai/tilawa) listens t
 the same turns as the hands-free tutor, on the device, and its answers appear in
 one staff panel beside the tutor's. It decides nothing.
 
+**What it measures: word following only.** A pass here says nothing about letters or
+tajweed. It is stage 0 of the [roadmap](roadmap.md), whose goal is live correction of
+every letter and tajweed rule.
+
 Background: [architecture study](architecture-study-dec-2026.md). Licences and
 credits: [third-party notices](third-party/tilawa.md).
 
@@ -32,6 +36,7 @@ server.
 | Runs Tilawa in its own worker | `tilawa.worker.ts` |
 | Turns its events into our words and states | `tilawaAdapter.ts` |
 | Compares and scores | `shadowComparison.ts` |
+| Letters and tajweed rules | `ruleEvidence.ts` |
 | One turn at a time, in page memory | `shadowController.ts`, `TilawaShadowPanel.tsx` |
 
 - **Loading.** The model loads when an admin starts the tutor, never before.
@@ -51,8 +56,10 @@ server.
   ever differs, the panel says so and gives no answer. Quran.com's word list, used
   for word recordings, joins two words in 2:181, 8:6, 13:37 and 37:130;
   `quranComWordPosition` maps those. Check with `pnpm check:tilawa-words`.
-- **Pronunciation.** Off unless staff tick the box, shown as a count only. In our
-  trial it flagged 37 of 101 recitations labelled correct. It is not for learners.
+- **Letters and rules.** Off unless staff tick the box. Counted for each rule and
+  kept apart from the word results: see [rule evidence](rule-evidence.md). In our
+  trials it missed most mistakes and flagged 37 of 101 recitations labelled
+  correct. It is not for learners.
 - **Privacy.** Audio is used and dropped. No audio, transcript or heard sound is
   stored, logged or sent. Rows hold word numbers and times and go on reload.
 - **CSP.** `script-src` gains `'wasm-unsafe-eval'`, in `securityHeaders.ts` and

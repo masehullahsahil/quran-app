@@ -17,6 +17,7 @@ import {
   type ShadowStatus,
   type ShadowWorker,
 } from "./shadowController";
+import { RULE_COVERAGE, RULES, scoreRules, type Rule } from "./ruleEvidence";
 import { agreement, PLANNED_TAKES, scoreTakes, type ShadowRow, type ShadowVerdict, type TakePlan } from "./shadowComparison";
 import type { ShadowTap } from "./shadowTap";
 import { TILAWA_ASSET_PATH } from "./tilawaAssets";
@@ -72,7 +73,17 @@ const AGREEMENT_TEXT = {
   "not-compared": "not compared",
 } as const;
 
-const planText = (plan: TakePlan | null) => (!plan ? "not marked" : plan.kind === "clean" ? "clean" : `mistake at word ${plan.wordIndex}`);
+const planText = (plan: TakePlan | null) => (!plan ? "not marked" : plan.kind === "clean" ? "clean" : `${plan.rule ?? "word"} mistake at word ${plan.wordIndex}`);
+
+/** What Tilawa claimed about letters and rules. Null when it was not asked. */
+function rulesText({ rules }: ShadowRow): string | null {
+  if (!rules) return null;
+  if (!rules.notes.length) return "rules: nothing flagged";
+  return `rules: ${rules.notes.map((note) => [
+    `${note.rule}${note.detail ? ` ${note.detail}` : ""} word ${note.wordIndex}`,
+    note.state === "uncertain" ? "not sure" : `${seconds(note.atMs)}, ${note.wordsLater} words later`,
+  ].join(" ")).join("; ")}`;
+}
 
 /** The rows as text to paste into the test sheet. Numbers only. */
 export function resultsText(rows: readonly ShadowRow[]): string {
@@ -82,10 +93,17 @@ export function resultsText(rows: readonly ShadowRow[]): string {
     `tutor: ${verdictText(row.current)}`,
     `Tilawa: ${verdictText(row.tilawa)}`,
     row.computeRatio === null ? "load n/a" : `load ${row.computeRatio.toFixed(2)}`,
-  ].join(" | ")).join("\n");
+    rulesText(row),
+  ].filter(Boolean).join(" | ")).join("\n");
 }
 
-function PlanPicker({ label, plan, onChange }: { label: string; plan: TakePlan | null; onChange: (plan: TakePlan | null) => void }) {
+function PlanPicker({ label, plan, rules, onChange }: {
+  label: string;
+  plan: TakePlan | null;
+  /** Rules are being checked, so a mistake may be planted in one. */
+  rules: boolean;
+  onChange: (plan: TakePlan | null) => void;
+}) {
   return (
     <span className="tilawa-shadow-plan">
       <label>{label}{" "}
@@ -106,10 +124,44 @@ function PlanPicker({ label, plan, onChange }: { label: string; plan: TakePlan |
           type="number"
           min={1}
           value={plan.wordIndex}
-          onChange={(event) => onChange({ kind: "planted", wordIndex: Math.max(1, Number(event.target.value) || 1) })}
+          onChange={(event) => onChange({ ...plan, wordIndex: Math.max(1, Number(event.target.value) || 1) })}
         />
       </label>}
+      {rules && plan?.kind === "planted" && <label>{" "}in{" "}
+        <select
+          value={plan.rule ?? ""}
+          onChange={(event) => onChange({ ...plan, rule: RULES.find((rule) => rule === event.target.value) })}
+        >
+          <option value="">the word itself</option>
+          {RULES.map((rule) => <option key={rule} value={rule}>{rule}</option>)}
+        </select>
+      </label>}
     </span>
+  );
+}
+
+/** Counts beside every rule, and no pass or fail: only qualified reviewers can set that. */
+function RuleTable({ rows }: { rows: readonly ShadowRow[] }) {
+  const scores = scoreRules(rows);
+  return (
+    <table>
+      <caption>Letters and rules: what Tilawa claimed. Not a judgement of the reciter, and never for learners.</caption>
+      <thead><tr><th>Rule</th><th>Planted, caught</th><th>Clean words flagged</th><th>Words late</th></tr></thead>
+      <tbody>
+        {RULES.map((rule: Rule) => {
+          const score = scores[rule];
+          return (
+            <tr key={rule}>
+              <th title={RULE_COVERAGE[rule]}>{rule}</th>
+              <td>{score.caught} of {score.planted}{score.unsure > 0 && `, ${score.unsure} not sure`}</td>
+              <td>{score.cleanFlagged} of {score.cleanWords}</td>
+              <td>{score.wordsLater.length ? score.wordsLater.join(", ") : "none"}</td>
+            </tr>
+          );
+        })}
+        <tr><th>waqf endings</th><td colSpan={3}>not checked by Tilawa</td></tr>
+      </tbody>
+    </table>
   );
 }
 
@@ -158,15 +210,16 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
       {state.status.kind === "idle" && (
         <label>
           <input type="checkbox" checked={pronunciation} onChange={(event) => setPronunciation(event.target.checked)} />
-          {" "}Also count pronunciation remarks (often wrong; never for learners)
+          {" "}Also check letters and tajweed rules (often wrong; never for learners)
         </label>
       )}
-      <PlanPicker label="Next take:" plan={state.nextPlan} onChange={(plan) => controllerRef.current?.setNextPlan(plan)} />
+      <PlanPicker label="Next take:" plan={state.nextPlan} rules={pronunciation} onChange={(plan) => controllerRef.current?.setNextPlan(plan)} />
       <p>
         Marked takes: {score.clean + score.planted} of {PLANNED_TAKES}. False corrections on {score.clean} clean: Tilawa {score.tilawaFalse}, tutor {score.currentFalse}.
         {" "}Caught of {score.planted} planted: Tilawa {score.tilawaCaught}, tutor {score.currentCaught}.
         {score.passes !== null && <strong>{score.passes ? " Accuracy: pass." : " Accuracy: fail."}</strong>}
       </p>
+      {state.rows.some((row) => row.rules) && <RuleTable rows={state.rows} />}
       {state.rows.length > 0 && (
         <button
           type="button"
@@ -182,8 +235,8 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
             Tutor: {verdictText(row.current)}<br />
             Tilawa: {verdictText(row.tilawa)}{row.abstained && " (word counts differ)"}
             {row.computeRatio !== null && ` · load ${row.computeRatio.toFixed(2)}${row.computeRatio > 1 ? " (too slow for this device)" : ""}`}
-            {row.pronunciationNotes > 0 && ` · ${row.pronunciationNotes} pronunciation remarks`}<br />
-            <PlanPicker label="Take was:" plan={row.plan} onChange={(plan) => controllerRef.current?.setPlan(row.turnId, plan)} />
+            {row.rules && <><br />{rulesText(row)}</>}<br />
+            <PlanPicker label="Take was:" plan={row.plan} rules={pronunciation} onChange={(plan) => controllerRef.current?.setPlan(row.turnId, plan)} />
           </li>
         ))}
       </ol>

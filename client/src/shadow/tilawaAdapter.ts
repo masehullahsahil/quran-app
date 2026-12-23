@@ -15,6 +15,7 @@
  * apply it: shifting a tutor comparison by it would be one word off.
  */
 import type { LiveRecognitionState } from "@shared/liveRecitation";
+import { ruleCheck, type RuleNote, type RuleSites } from "./ruleEvidence";
 
 export type TilawaWord = { surah: number; ayah: number; word: number };
 
@@ -47,8 +48,10 @@ export type ShadowTurn = {
   heardThroughWordIndex: number;
   /** Confirmed only. */
   findings: ShadowFinding[];
-  /** Pronunciation and tajweed remarks: counted for staff, never a finding. */
-  pronunciationNotes: number;
+  /** Letter and tajweed remarks, kept apart from findings because they are often wrong. */
+  ruleNotes: RuleNote[];
+  /** Where each rule can be checked in this ayah. Null when rules are not being checked. */
+  ruleSites: RuleSites | null;
 };
 
 const MISTAKES: Readonly<Record<string, ShadowMistake>> = {
@@ -82,7 +85,8 @@ export function startShadowTurn(input: {
     recognitionState: "tentative",
     heardThroughWordIndex: 0,
     findings: [],
-    pronunciationNotes: 0,
+    ruleNotes: [],
+    ruleSites: null,
   };
 }
 
@@ -101,13 +105,9 @@ export function applyTilawaEvent(turn: ShadowTurn, event: TilawaEvent, atMs: num
     };
   }
 
-  const mistake = MISTAKES[event.errorClass];
-  if (!mistake) {
-    return event.state === "confirmed" && here(event.location)
-      ? { ...turn, pronunciationNotes: turn.pronunciationNotes + 1 }
-      : turn;
-  }
   if (!here(event.location) || event.location.word < turn.fromWord) return turn;
+  const mistake = MISTAKES[event.errorClass];
+  if (!mistake) return withRuleNote(turn, event, atMs);
 
   if (event.state === "confirmed") {
     if (turn.findings.some((finding) => finding.id === event.id)) return turn;
@@ -129,6 +129,21 @@ export function applyTilawaEvent(turn: ShadowTurn, event: TilawaEvent, atMs: num
     ...turn,
     findings,
     recognitionState: stillSkipped ? "confirmed-skip" : event.state === "uncertain" ? "uncertain" : "stable-progress",
+  };
+}
+
+function withRuleNote(turn: ShadowTurn, event: Extract<TilawaEvent, { type: "checker" }>, atMs: number): ShadowTurn {
+  const check = ruleCheck(event.errorClass);
+  if (!check || event.state === "suspected") return turn;
+  const others = turn.ruleNotes.filter((note) => note.id !== event.id);
+  if (event.state === "resolved") return { ...turn, ruleNotes: others };
+  const wordIndex = event.location.word;
+  return {
+    ...turn,
+    ruleNotes: [...others, {
+      id: event.id, ...check, wordIndex, state: event.state, atMs,
+      wordsLater: Math.max(0, turn.heardThroughWordIndex - wordIndex),
+    }],
   };
 }
 
