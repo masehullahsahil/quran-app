@@ -1,0 +1,265 @@
+/** @vitest-environment happy-dom */
+import React, { act } from "react";
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import TilawaShadowPanel from "./TilawaShadowPanel";
+import type { ShadowWorker } from "./shadowController";
+import { createShadowTap, type ShadowAudioSource, type ShadowTap } from "./shadowTap";
+import type { TilawaRequest, TilawaResponse } from "./tilawa.worker";
+
+class FakeWorker implements ShadowWorker {
+  onmessage: ((message: MessageEvent<TilawaResponse>) => void) | null = null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  got: TilawaRequest[] = [];
+  terminated = false;
+  postMessage(message: TilawaRequest) { this.got.push(message); }
+  terminate() { this.terminated = true; }
+  say(data: TilawaResponse) { act(() => this.onmessage?.({ data } as MessageEvent<TilawaResponse>)); }
+  types() { return this.got.map((message) => message.type); }
+  heardSamples() {
+    return this.got.flatMap((message) => (message.type === "audio" ? Array.from(message.samples) : []));
+  }
+}
+
+const AYAH = "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ";
+const RATE = 1_000;
+const audio = { context: { sampleRate: RATE }, source: {} } as unknown as ShadowAudioSource;
+const ready = (words = 4): TilawaResponse =>
+  ({ type: "ready", loadMs: 1_500, model: "lite", fromCache: false, wordCounts: { "1:2": words } });
+const omitted = (state: "suspected" | "confirmed"): TilawaResponse => ({
+  type: "event", turnId: "t1",
+  event: { type: "checker", id: "e", state, errorClass: "omitted_word", location: { surah: 1, ayah: 2, word: 3 }, timeMs: 1 },
+});
+const reviewed = { reason: "ayah_completed", expectedWordIndex: 1, correctionFocus: null } as const;
+
+let container: HTMLDivElement;
+let root: Root;
+let tap: ShadowTap;
+let workers: FakeWorker[];
+let microphone: ((samples: Float32Array) => void) | null;
+let detached: number;
+let attach: () => Promise<() => void>;
+
+beforeEach(() => {
+  container = document.createElement("div");
+  root = createRoot(container);
+  tap = createShadowTap();
+  workers = [];
+  microphone = null;
+  detached = 0;
+  attach = () => Promise.resolve(() => { detached += 1; });
+});
+afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+
+const runtime = (supported = true) => ({
+  supported,
+  createWorker: () => { const worker = new FakeWorker(); workers.push(worker); return worker; },
+  attachPcm: (_audio: ShadowAudioSource, onSamples: (samples: Float32Array) => void) => { microphone = onSamples; return attach(); },
+});
+async function render(tutorOpen: boolean, options = runtime()) {
+  await act(async () => {
+    root.render(<TilawaShadowPanel tap={tap} tutorOpen={tutorOpen} surah={1} ayah={2} arabic={AYAH} fromWord={1} runtime={options} />);
+  });
+}
+const text = () => container.textContent ?? "";
+const emit = (event: Parameters<ShadowTap["emit"]>[0]) => act(async () => { tap.emit(event); });
+const opened = (scope: "ayah" | "word" = "ayah") => emit({ type: "turn-opened", turnId: "t1", scope, audio });
+const hear = (value: number, count: number) => microphone!(new Float32Array(count).fill(value));
+
+describe("the staff-only shadow", () => {
+  it("fetches nothing until the tutor starts", async () => {
+    await render(false);
+    expect(workers).toHaveLength(0);
+    await render(true);
+    expect(workers).toHaveLength(1);
+    expect(workers[0].got).toEqual([{ type: "load", pronunciation: false }]);
+  });
+
+  it("compares a turn, and shows a confirmed mistake beside the tutor's answer", async () => {
+    await render(true);
+    const [worker] = workers;
+    worker.say(ready());
+    await opened();
+    await emit({ type: "turn-armed", turnId: "t1", replayMs: 0 });
+    worker.say(omitted("confirmed"));
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    worker.say({ type: "ended", turnId: "t1", audioMs: 1_000, computeMs: 250 });
+    expect(container.querySelectorAll("li")).toHaveLength(0);
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    expect(text()).toContain("only Tilawa found a mistake");
+    expect(text()).toContain("missing word 3");
+    expect(text()).toContain("load 0.25");
+    expect(detached).toBe(1);
+  });
+
+  it("does not show a suspected mistake as one", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    workers[0].say(omitted("suspected"));
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    workers[0].say({ type: "ended", turnId: "t1", audioMs: 1_000, computeMs: 250 });
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+    expect(text()).not.toContain("missing word");
+  });
+
+  it("holds back the app's own voice: only sound from when the learner may speak is sent", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    hear(1, 1_000); // the teacher, still echoing
+    hear(2, 300);
+    expect(workers[0].heardSamples()).toEqual([]);
+    await emit({ type: "turn-armed", turnId: "t1", replayMs: 100 });
+    hear(3, 50);
+    // 100 ms the detector gave back, 200 ms before it, then live sound.
+    expect(workers[0].heardSamples()).toEqual([...Array(300).fill(2), ...Array(50).fill(3)]);
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    hear(4, 50);
+    expect(workers[0].heardSamples()).not.toContain(4);
+  });
+
+  it("compares a turn that began while the model was loading", async () => {
+    await render(true);
+    await opened();
+    expect(workers[0].types()).toEqual(["load", "start"]);
+    workers[0].say(ready());
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+  });
+
+  it("leaves one-word turns out", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened("word");
+    expect(workers[0].types()).toEqual(["load"]);
+    expect(microphone).toBeNull();
+  });
+
+  it("gives no answer for an ayah whose words are numbered differently", async () => {
+    await render(true);
+    await opened();
+    workers[0].say(ready(5));
+    workers[0].say(omitted("confirmed"));
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
+    expect(text()).toContain("no answer (word counts differ)");
+    expect(text()).toContain("not compared");
+  });
+
+  it("scores a take against what staff said it would be", async () => {
+    await render(true);
+    workers[0].say(ready());
+    const select = container.querySelector("select")!;
+    await act(async () => { select.value = "clean"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await opened();
+    workers[0].say(omitted("confirmed"));
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
+    expect(text()).toContain("Marked takes: 1 of 16. False corrections on 1 clean: Tilawa 1, tutor 0.");
+    // Used once, so the next take is not marked by accident.
+    expect(container.querySelector("select")!.value).toBe("");
+  });
+});
+
+describe("which take a mark belongs to", () => {
+  const mark = (value: string) => act(async () => {
+    const select = container.querySelector("select")!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const next = () => container.querySelector("select")!.value;
+  const rowMark = () => container.querySelector<HTMLSelectElement>("li select")!.value;
+  const ended: TilawaResponse = { type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 };
+
+  it("keeps a mark made while the last take is checked for the next one", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await mark("clean");
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await mark("planted");
+    workers[0].say(ended);
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    expect(rowMark()).toBe("clean");
+    expect(next()).toBe("planted");
+  });
+
+  it("does not spend it on an abandoned turn", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await mark("clean");
+    await emit({ type: "turn-closed", turnId: "t1", submitted: false });
+    expect(next()).toBe("clean");
+  });
+
+  it("gives it to a take the tutor interrupted", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await mark("planted");
+    await emit({ type: "turn-closed", turnId: "t1", submitted: false });
+    await emit({ type: "interrupted", turnId: "t1", omission: { targetWordIndex: 3 } });
+    workers[0].say(ended);
+    expect(rowMark()).toBe("planted");
+    expect(next()).toBe("");
+  });
+});
+
+describe("when Tilawa cannot run", () => {
+  it("says so in an unsupported browser and starts nothing", async () => {
+    await render(true, runtime(false));
+    expect(text()).toContain("This browser cannot run Tilawa. The tutor is unaffected.");
+    await opened();
+    expect(workers).toHaveLength(0);
+    expect(microphone).toBeNull();
+  });
+
+  it("says so when the model does not load, and lets go of the microphone", async () => {
+    await render(true);
+    await opened();
+    workers[0].say({ type: "failed", stage: "TypeError" });
+    expect(text()).toContain("Tilawa could not load (TypeError). The tutor is unaffected.");
+    expect(workers[0].terminated).toBe(true);
+    expect(detached).toBe(1);
+    await opened();
+    expect(workers[0].types().filter((type) => type === "start")).toHaveLength(1);
+  });
+
+  it("survives a worker that cannot start and a microphone it may not copy", async () => {
+    await render(true, { ...runtime(), createWorker: () => { throw new Error("no workers"); } });
+    expect(text()).toContain("could not load (worker)");
+  });
+
+  it("gives up on one turn when the samples are refused", async () => {
+    attach = () => Promise.reject(new Error("refused"));
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    expect(text()).toContain("would not share the microphone samples");
+    expect(workers[0].types()).toEqual(["load", "start", "end"]);
+  });
+
+  it("never lets a fault reach the lesson", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    tap.subscribe(() => { throw new Error("shadow fault"); });
+    expect(() => tap.emit({ type: "turn-closed", turnId: "t1", submitted: true })).not.toThrow();
+  });
+
+  it("stops everything when it is taken off the page", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await act(async () => { root.render(null); });
+    expect(workers[0].terminated).toBe(true);
+    expect(detached).toBe(1);
+  });
+});
