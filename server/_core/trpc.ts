@@ -3,6 +3,14 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
 
+/** Why a request was refused by a limit, and when it is worth asking again. */
+export class RateLimitedCause extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super("rate limited");
+    this.name = "RateLimitedCause";
+  }
+}
+
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
   /**
@@ -11,13 +19,14 @@ const t = initTRPC.context<TrpcContext>().create({
    * Strips stack traces unconditionally — tRPC's default formatter includes
    * them outside production, and they must never reach users.
    */
-  errorFormatter: ({ shape, ctx }) => {
+  errorFormatter: ({ shape, ctx, error }) => {
     const { stack: _stripped, ...safeData } = shape.data;
     return {
       ...shape,
       data: {
         ...safeData,
         correlationId: ctx?.requestId ?? null,
+        ...(error.cause instanceof RateLimitedCause ? { retryAfterSeconds: error.cause.retryAfterSeconds } : {}),
       },
     };
   },

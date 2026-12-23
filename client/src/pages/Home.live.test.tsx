@@ -38,8 +38,8 @@ import { SUPPORTED_LANGUAGE_CODES } from "@shared/languages";
 import { loadLocale } from "@locales/index";
 import en from "@locales/en";
 import { VOICE_ACTIVITY_DEFAULTS } from "@/lib/voiceActivity";
-import { HANDS_FREE_TIMING } from "@/lib/handsFreePlan";
-import { LIVE_RETRY } from "@/hooks/useLiveRecitationStream";
+import { LIVE_CHUNK_INTERVAL_MS } from "@shared/liveRecitation";
+import { LIVE_PAUSE, LIVE_RETRY } from "@/hooks/useLiveRecitationStream";
 
 /* ---------------------------------------------------------- the Quran text */
 
@@ -76,6 +76,8 @@ type LiveAnswer = {
  * the server has committed and the browser does not know it.
  */
 type LiveControl = {
+  /** Answer every tutor and live request with this error. */
+  refuse?: { code: string; retryAfterSeconds?: number };
   turnDelayMs?: number;
   fault?: { mode: "unreachable" | "lost-response"; remaining: number };
 };
@@ -142,6 +144,10 @@ vi.mock("@/lib/trpc", () => {
         await (caller[group] as Record<string, (value: unknown) => Promise<unknown>>)[procedure](input);
         throw new Error("response lost");
       }
+
+      // The lesson store is not answering: what every one of these routes
+      // returns then, in the shape a browser receives it.
+      if (control?.refuse) throw Object.assign(new Error("refused"), { data: control.refuse });
 
       const out = await (caller[group] as Record<string, (value: unknown) => Promise<unknown>>)[procedure](input);
       if (name === "tutor.start") {
@@ -318,6 +324,8 @@ class FakeRecorder {
   }
 }
 
+/** This learner is signed in, so the server paces them at this. */
+const CHUNK_MS = LIVE_CHUNK_INTERVAL_MS.signedIn;
 const VOICE = 0.25;
 const QUIET = 0.001;
 
@@ -518,8 +526,8 @@ const transcriptionCalls = () => transcribed.length;
 /** Chunk requests that threw rather than returning an answer. */
 const failedChunkAttempts = () => liveRequests().length - liveAnswers.length;
 /** The revision the tutor session is on right now, from the server's store. */
-function openedSessionRevision(): number {
-  const lookup = getTrustedTutorSession({ sessionId: openedSessionId(), revision: -1 });
+async function openedSessionRevision(): Promise<number> {
+  const lookup = await getTrustedTutorSession({ sessionId: openedSessionId(), revision: -1 });
   const session = lookup.status === "current" ? lookup.session : lookup.handoff.session;
   return session?.revision ?? -1;
 }
@@ -571,7 +579,7 @@ describe("the hands-free session opens a real live stream", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
+    await pump(CHUNK_MS * 2, VOICE);
     await until(() => interimChunks().length > 0);
 
     const streamIds = Array.from(new Set(interimChunks().map((call) => String(call.input.streamId))));
@@ -589,8 +597,8 @@ describe("rolling audio reaches the server while the learner is still reciting",
     await openLesson();
     await startLiveTutor();
 
-    // Four and a half seconds of recitation, and not a moment of silence.
-    await pump(4_500, VOICE);
+    // Several chunks' worth of recitation, and not a moment of silence.
+    await pump(CHUNK_MS * 3 + 300, VOICE);
     await until(() => interimChunks().length >= 3);
 
     const chunks = interimChunks();
@@ -610,7 +618,7 @@ describe("rolling audio reaches the server while the learner is still reciting",
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
+    await pump(CHUNK_MS * 2, VOICE);
     await until(() => interimChunks().length > 0);
 
     const sent = interimChunks()[0].input;
@@ -638,7 +646,7 @@ describe("the server decides when an omission is real", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 3 + 200, VOICE);
+    await pump(CHUNK_MS * 3 + 200, VOICE);
     await until(() => interimChunks().length >= 3);
 
     // The learner is still reciting, undisturbed, and nothing on the screen
@@ -657,7 +665,7 @@ describe("the server decides when an omission is real", () => {
     await openLesson();
     await startLiveTutor();
 
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     // No silence has happened. The learner is still going.
     await until(() => played.includes(WORD_AUDIO_URL));
 
@@ -675,7 +683,7 @@ describe("the server decides when an omission is real", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
 
     expect(await until(() => inState("learner-listening")())).toBe(true);
     expect(text()).toContain(en.strings["handsfree.scopeWord"]);
@@ -692,7 +700,7 @@ describe("an interrupted turn is over", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     await until(() => played.includes(WORD_AUDIO_URL));
 
     const before = callsTo("recitation.evaluateWithTutor").length;
@@ -709,14 +717,14 @@ describe("an interrupted turn is over", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     await until(() => played.includes(WORD_AUDIO_URL));
     await until(() => inState("learner-listening")());
 
     const before = interimChunks().length;
     // The learner is answering with the one word. The live route refuses an
     // open chunk during a correction, so the browser does not send one.
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 3, VOICE);
+    await pump(CHUNK_MS * 3, VOICE);
     expect(interimChunks()).toHaveLength(before);
   });
 });
@@ -732,14 +740,14 @@ describe("a repeated chunk cannot produce a second interruption", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     await until(() => played.includes(WORD_AUDIO_URL));
 
     const target = container.querySelectorAll(".tutor-target");
     expect(target).toHaveLength(1);
 
     // Whatever else arrives, the lesson holds one correction on one word.
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 3, VOICE);
+    await pump(CHUNK_MS * 3, VOICE);
     await settle(4);
     expect(container.querySelectorAll(".tutor-target")).toHaveLength(1);
     expect(container.querySelector(".tutor-target p")?.textContent).toBe(TARGET);
@@ -754,7 +762,7 @@ describe("a lesson the server no longer has", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
+    await pump(CHUNK_MS * 2, VOICE);
     await until(() => interimChunks().length > 0);
     const lostSession = (callsTo("recitation.startLive")[0]?.input.session ?? {}) as { sessionId?: string };
     const lostStreamId = callsTo("recitation.ingestLiveAudio")[0]?.input.streamId;
@@ -768,9 +776,9 @@ describe("a lesson the server no longer has", () => {
 
     // The next rolling chunk is answered `lost-stream`, and the browser stops
     // streaming rather than talking to a stream nobody holds.
-    await pump(HANDS_FREE_TIMING.interimChunkMs + 200, VOICE);
+    await pump(CHUNK_MS + 200, VOICE);
     const afterLoss = interimChunks().length;
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
+    await pump(CHUNK_MS * 2, VOICE);
     expect(interimChunks()).toHaveLength(afterLoss);
 
     // The learner finishes their turn. The trusted route has no lesson to apply
@@ -804,7 +812,7 @@ describe("a lesson the server no longer has", () => {
     expect(reopened?.sessionId).toBeTruthy();
     expect(reopened?.sessionId).not.toBe(lostSession.sessionId);
     const chunksBefore = callsTo("recitation.ingestLiveAudio").length;
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2 + 200, VOICE);
+    await pump(CHUNK_MS * 2 + 200, VOICE);
     expect(await until(() => callsTo("recitation.ingestLiveAudio").length > chunksBefore)).toBe(true);
     const restartedStreamId = callsTo("recitation.ingestLiveAudio").at(-1)?.input.streamId;
     expect(restartedStreamId).toEqual(expect.any(String));
@@ -830,7 +838,7 @@ describe("restart after a brief finalised turn was answered lost", () => {
     // A brief turn. Its one rolling chunk reaches the live server and is
     // answered normally…
     await pump(600, VOICE);
-    await pump(HANDS_FREE_TIMING.interimChunkMs - 400, QUIET);
+    await pump(CHUNK_MS - 400, QUIET);
     expect(await until(() => callsTo("recitation.ingestLiveAudio").length === 1)).toBe(true);
     await settle(4);
     const oldStreamId = callsTo("recitation.ingestLiveAudio")[0]?.input.streamId;
@@ -856,7 +864,7 @@ describe("restart after a brief finalised turn was answered lost", () => {
 
     // Rolling audio on the new lesson goes to its own stream under its own
     // session, and nothing marks the new lesson lost.
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2 + 200, VOICE);
+    await pump(CHUNK_MS * 2 + 200, VOICE);
     expect(await until(() => callsTo("recitation.ingestLiveAudio").length > 1)).toBe(true);
     for (const call of callsTo("recitation.ingestLiveAudio").slice(1)) {
       expect((call.input.session as { sessionId: string }).sessionId).toBe(restarted.sessionId);
@@ -884,7 +892,7 @@ describe("the correction runs to completion on the real routes", () => {
     await openLesson();
     await startLiveTutor();
 
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     expect(await until(() => played.includes(WORD_AUDIO_URL))).toBe(true);
     expect(await until(() => inState("learner-listening")())).toBe(true);
 
@@ -938,7 +946,7 @@ describe("starting cannot race the tutor revision", () => {
     await mount();
     await openLesson();
 
-    const revisionBefore = openedSessionRevision();
+    const revisionBefore = await openedSessionRevision();
     await act(async () => { container.querySelector<HTMLButtonElement>(".handsfree-begin")!.click(); });
     await settle(3);
 
@@ -953,7 +961,7 @@ describe("starting cannot race the tutor revision", () => {
     const bound = callsTo("recitation.startLive")[0].input.session as { revision: number };
     // The revision the server produced for the start intent, not the one before
     // it — and never computed in the browser.
-    expect(bound.revision).toBe(openedSessionRevision());
+    expect(bound.revision).toBe(await openedSessionRevision());
     expect(bound.revision).toBeGreaterThan(revisionBefore);
   });
 
@@ -968,7 +976,7 @@ describe("starting cannot race the tutor revision", () => {
     expect(container.querySelectorAll(".tutor-control")).toHaveLength(0);
 
     transcripts = ["الحمد", "الحمد لله"];
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
+    await pump(CHUNK_MS * 2, VOICE);
     expect(await until(() => interimChunks().length > 0)).toBe(true);
     // A stream that bound to a live revision actually works.
     expect(liveAnswers.some((answer) => answer.acknowledgement.status === "applied")).toBe(true);
@@ -1056,7 +1064,7 @@ describe("a live response that never came back", () => {
     await startLiveTutor();
 
     // Three chunks land normally; the tracker reaches `possible-skip`.
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 3 + 200, VOICE);
+    await pump(CHUNK_MS * 3 + 200, VOICE);
     expect(await afterChunks(3)).toBe(true);
     expect(container.querySelector(".tutor-target")).toBeNull();
 
@@ -1064,7 +1072,7 @@ describe("a live response that never came back", () => {
     // lost on the way home.
     injectLiveFault("lost-response", 1);
     const before = transcriptionCalls();
-    await pump(HANDS_FREE_TIMING.interimChunkMs + 200, VOICE);
+    await pump(CHUNK_MS + 200, VOICE);
 
     // The browser retried, and the retry is the same logical input.
     expect(await until(() => liveRequests().length >= 5, 4_000)).toBe(true);
@@ -1099,7 +1107,7 @@ describe("a live response that never came back", () => {
     expect(transcriptionCalls()).toBe(before + 1);
 
     // And nothing produced a second correction.
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2, VOICE);
+    await pump(CHUNK_MS * 2, VOICE);
     expect(container.querySelectorAll(".tutor-target")).toHaveLength(1);
     expect(callsTo("recitation.evaluateWithTutor")).toHaveLength(0);
   });
@@ -1112,13 +1120,13 @@ describe("a live response that never came back", () => {
 
     // Lose the very first chunk's response. It committed ordinary tracking.
     injectLiveFault("lost-response", 1);
-    await pump(HANDS_FREE_TIMING.interimChunkMs + 200, VOICE);
+    await pump(CHUNK_MS + 200, VOICE);
     // The retry runs on its own timer, not on the audio clock.
     expect(await until(() => liveAnswers.length >= 1, 4_000)).toBe(true);
     expect(liveRequests()).toHaveLength(2);
 
     // Only now is there more audio to send.
-    await pump(HANDS_FREE_TIMING.interimChunkMs + 200, VOICE);
+    await pump(CHUNK_MS + 200, VOICE);
     expect(await until(() => liveRequests().length >= 3, 4_000)).toBe(true);
 
     const requests = liveRequests();
@@ -1149,7 +1157,7 @@ describe("a live response that never came back", () => {
     await startLiveTutor();
 
     injectLiveFault("unreachable", 1);
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 2 + 400, VOICE);
+    await pump(CHUNK_MS * 2 + 400, VOICE);
     expect(await until(() => liveAnswers.length >= 1, 4_000)).toBe(true);
 
     const requests = liveRequests();
@@ -1168,7 +1176,7 @@ describe("a live response that never came back", () => {
     await startLiveTutor();
 
     injectLiveFault("unreachable", 50);
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 600, VOICE);
+    await pump(CHUNK_MS * 4 + 600, VOICE);
     await settle(6);
 
     const requests = liveRequests();
@@ -1200,7 +1208,7 @@ describe("the app's own audio is never the learner's", () => {
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     await until(() => played.includes(WORD_AUDIO_URL));
 
     const before = interimChunks().length;
@@ -1234,7 +1242,7 @@ describe("a staff validation run observes the interruption without changing it",
     await mount();
     await openLesson();
     await startLiveTutor();
-    await pump(HANDS_FREE_TIMING.interimChunkMs * 4 + 400, VOICE);
+    await pump(CHUNK_MS * 4 + 400, VOICE);
     await until(() => played.includes(WORD_AUDIO_URL));
   }
 
@@ -1286,5 +1294,73 @@ describe("a staff validation run observes the interruption without changing it",
     expect(validationLog()).toBeUndefined();
     expect(window.sessionStorage.length).toBe(0);
     expect(routerCalls.filter((call) => /validation/i.test(call.name))).toEqual([]);
+  });
+});
+
+/* ------------------- the lesson store is down, or a limit was reached */
+
+describe("a server that asks the learner to wait", () => {
+  const originalWait = LIVE_PAUSE.unavailableMs;
+  const setWait = (ms: number) => { (LIVE_PAUSE as { unavailableMs: number }).unavailableMs = ms; };
+  beforeEach(() => setWait(60));
+  afterEach(() => setWait(originalWait));
+  const listening = () => inState("learner-listening")() || inState("learner-speaking")();
+
+  it.each([
+    ["store down", { code: "SERVICE_UNAVAILABLE" }, "recorder.temporarilyUnavailable"],
+    ["rate limited", { code: "TOO_MANY_REQUESTS", retryAfterSeconds: 0.06 }, "recorder.rateLimited"],
+  ] as const)("keeps the place and listens again (%s)", async (_name, refusal, message) => {
+    await mount();
+    await openLesson();
+    await startLiveTutor();
+    const session = openedSessionId();
+    const opened = callsTo("tutor.start").length;
+
+    control().refuse = refusal;
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    expect(await until(() => text().includes(en.strings[message]!))).toBe(true);
+    // Not lost, and not moved.
+    expect(inState("session-lost")()).toBe(false);
+    expect(container.querySelector(".handsfree-lost")).toBeNull();
+    expect(container.querySelector(".study-index")?.textContent).toBe("02");
+
+    control().refuse = undefined;
+    // Whatever is asked: the chunk held back while the store was down, the
+    // rolling chunk this next turn is long enough to send, and the turn itself.
+    transcripts = Array.from({ length: 3 }, () => "الحمد لله رب العالمين");
+    // The microphone comes back without a press, and the same lesson goes on.
+    expect(await until(listening)).toBe(true);
+    await pump(900, VOICE);
+    await pump(VOICE_ACTIVITY_DEFAULTS.endOfTurnSilenceMs + 300, QUIET);
+    expect(await until(() => container.querySelector(".study-index")?.textContent === "03")).toBe(true);
+    expect(callsTo("tutor.start")).toHaveLength(opened);
+    expect((callsTo("recitation.evaluateWithTutor").at(-1)?.input.session as { sessionId: string }).sessionId).toBe(session);
+  });
+
+  it("says so when Start is pressed, and keeps the lesson for the next press", async () => {
+    await mount();
+    await openLesson();
+    const session = openedSessionId();
+    const opened = callsTo("tutor.start").length;
+    control().refuse = { code: "SERVICE_UNAVAILABLE" };
+    await click(container.querySelector<HTMLButtonElement>(".handsfree-begin"));
+    expect(await until(() => text().includes(en.strings["recorder.temporarilyUnavailable"]!))).toBe(true);
+    expect(callsTo("tutor.start")).toHaveLength(opened);
+
+    control().refuse = undefined;
+    await startLiveTutor();
+    expect(listening()).toBe(true);
+    expect(openedSessionId()).toBe(session);
+    expect(text()).not.toContain(en.strings["recorder.temporarilyUnavailable"]!);
+  });
+
+  it("does not hammer a server that cannot open a lesson", async () => {
+    control().refuse = { code: "SERVICE_UNAVAILABLE" };
+    await mount();
+    await openLesson();
+    await settle(20);
+    // One per ayah visited on the way in; none repeated by re-rendering.
+    expect(callsTo("tutor.start").length).toBeLessThanOrEqual(2);
   });
 });

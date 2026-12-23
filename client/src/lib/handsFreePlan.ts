@@ -34,7 +34,7 @@
  * and never as one synthesised sentence with the word inside it.
  */
 import type { LiveTutorSession, TutorAction } from "@shared/liveTutor";
-import type { LiveListeningDirective } from "@shared/liveRecitation";
+import { LIVE_CHUNK_INTERVAL_MS, type LiveListeningDirective } from "@shared/liveRecitation";
 import type { StringKey } from "@locales/index";
 
 /** Which recording the microphone should collect when it re-opens. */
@@ -339,11 +339,11 @@ export const HANDS_FREE_TIMING = {
    * omission rule needs ordered audio *during* the recitation, not a finished
    * recording. Shorter means the teacher can interrupt sooner; it also means
    * more transcription requests for the same ayah, and each open chunk is a
-   * whole transcription in v1 rather than a streaming connection. 1.4 seconds
-   * is roughly a short phrase, which is the smallest unit the alignment can say
-   * anything stable about.
+   * whole transcription in v1 rather than a streaming connection. So the
+   * server sets the pace, per learner, to fit under its own limits; this is
+   * only what is used until it has answered, and it is the slower of the two.
    */
-  interimChunkMs: 1_400,
+  interimChunkMs: LIVE_CHUNK_INTERVAL_MS.guest,
   /**
    * How long to wait for the recorder's last `dataavailable` after `stop()`.
    *

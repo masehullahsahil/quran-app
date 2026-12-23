@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { LIVE_CHUNK_INTERVAL_MS } from "@shared/liveRecitation";
 import type { TrpcContext } from "./_core/context";
 
 type RateLimitWindow = {
@@ -48,6 +49,15 @@ const LIVE_AUTHENTICATED_WINDOWS: RateLimitWindow[] = [
   { name: "burst", limit: 32, windowSeconds: 60 },
   { name: "sustained", limit: 300, windowSeconds: 60 * 60 },
 ];
+
+/**
+ * How far apart one learner's rolling chunks must be. 15 and 30 a minute, just
+ * under the live burst limits of 16 and 32 above, so an ordinary recitation is
+ * never refused by them.
+ */
+export function liveChunkIntervalMs(ctx: TrpcContext): number {
+  return ctx.user ? LIVE_CHUNK_INTERVAL_MS.signedIn : LIVE_CHUNK_INTERVAL_MS.guest;
+}
 
 const MEMORY_COUNTERS = "__miqraRecitationRateLimitMemoryCounters";
 const memoryCounters = getSharedMemoryCounters();

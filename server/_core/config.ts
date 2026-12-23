@@ -122,7 +122,7 @@ export function validateConfig(env: Env = process.env): ConfigReport {
     warnings.push({
       variable: "RECITATION_RATE_LIMIT_REDIS_REST_URL",
       severity: "warning",
-      message: "distributed rate limiting needs both RECITATION_RATE_LIMIT_REDIS_REST_URL and RECITATION_RATE_LIMIT_REDIS_REST_TOKEN; with only one set the in-memory fallback is used",
+      message: "distributed rate limiting and the live tutor need both RECITATION_RATE_LIMIT_REDIS_REST_URL and RECITATION_RATE_LIMIT_REDIS_REST_TOKEN; with only one set, limits fall back to memory and live lessons are unavailable",
     });
   }
 
@@ -133,7 +133,7 @@ export function validateConfig(env: Env = process.env): ConfigReport {
     warnings.push({
       variable: "RECITATION_RATE_LIMIT_REDIS_REST_URL",
       severity: "warning",
-      message: "running on Vercel without the Redis rate-limit store; recitation limits are per serverless instance and do not cap OpenAI spend. Set RECITATION_RATE_LIMIT_REDIS_REST_URL and RECITATION_RATE_LIMIT_REDIS_REST_TOKEN",
+      message: "running on Vercel without the Redis rate-limit store; recitation limits are per serverless instance and do not cap OpenAI spend, and live lessons are lost between instances. Set RECITATION_RATE_LIMIT_REDIS_REST_URL and RECITATION_RATE_LIMIT_REDIS_REST_TOKEN",
     });
   }
 

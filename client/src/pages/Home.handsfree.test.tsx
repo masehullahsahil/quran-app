@@ -367,14 +367,14 @@ async function trustedRecitation(input: {
   attempt: { attemptScope: "ayah" | "word" };
 }) {
   if (evaluatorGate) await evaluatorGate;
-  const lookup = getTrustedTutorSession(input.session);
+  const lookup = await getTrustedTutorSession(input.session);
   if (lookup.status !== "current") return { recitation: null, tutor: lookup.handoff };
   if (input.attempt.attemptScope === "word" && !lookup.session.activeCorrection) {
-    return { recitation: null, tutor: rejectTrustedTutorRecitation(input.session) };
+    return { recitation: null, tutor: await rejectTrustedTutorRecitation(input.session) };
   }
   attempts.push(input.attempt.attemptScope);
   const recitation = nextEvaluatorAnswer(input.attempt.attemptScope) as Parameters<typeof applyTrustedTutorRecitation>[1]["result"];
-  const tutor = applyTrustedTutorRecitation(input.session, {
+  const tutor = await applyTrustedTutorRecitation(input.session, {
     surah: lookup.session.surah,
     ayah: lookup.session.ayah,
     result: { ...recitation, attemptScope: input.attempt.attemptScope },

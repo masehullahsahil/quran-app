@@ -121,7 +121,7 @@ describe("tutor.turn trust boundary", () => {
   it("lets only the internal trusted bridge enter correction and blocks continue", async () => {
     const caller = appRouter.createCaller(context);
     const initial = await start();
-    const correction = applyTrustedTutorRecitation(reference(initial.session), missingWordAttempt);
+    const correction = await applyTrustedTutorRecitation(reference(initial.session), missingWordAttempt);
 
     expect(correction).toMatchObject({
       status: "updated",
@@ -184,10 +184,10 @@ describe("tutor.turn trust boundary", () => {
 
   it("rejects stale correction evidence while preserving the trusted target", async () => {
     const initial = await start();
-    const correction = applyTrustedTutorRecitation(reference(initial.session), missingWordAttempt);
+    const correction = await applyTrustedTutorRecitation(reference(initial.session), missingWordAttempt);
     if (!correction.session) throw new Error("Expected a trusted session");
 
-    const staleTarget = applyTrustedTutorRecitation(reference(correction.session), {
+    const staleTarget = await applyTrustedTutorRecitation(reference(correction.session), {
       surah: 1,
       ayah: 2,
       result: {
@@ -300,11 +300,11 @@ describe("trusted correction loop — the server holds the full-ayah requirement
   /** Miss the word, then say the word: the server now asks for the full ayah. */
   async function reciteAyahSession() {
     const initial = await start();
-    const missed = applyTrustedTutorRecitation(reference(initial.session), missingWordAttempt);
+    const missed = await applyTrustedTutorRecitation(reference(initial.session), missingWordAttempt);
     if (missed.status !== "updated") throw new Error(`missed word not accepted: ${missed.status}`);
     expect(missed.action.kind).toBe("play-target-word");
 
-    const word = applyTrustedTutorRecitation(reference(missed.session), wordRecognisedAttempt);
+    const word = await applyTrustedTutorRecitation(reference(missed.session), wordRecognisedAttempt);
     if (word.status !== "updated") throw new Error(`word not accepted: ${word.status}`);
     expect(word.action.kind).toBe("ask-full-ayah");
     // The pointer the retry will be measured against is the ayah's first word.
@@ -315,7 +315,7 @@ describe("trusted correction loop — the server holds the full-ayah requirement
 
   it("a word-only retry never advances and keeps the full-ayah requirement", async () => {
     const session = await reciteAyahSession();
-    const retry = applyTrustedTutorRecitation(reference(session), weakAyahAttempt);
+    const retry = await applyTrustedTutorRecitation(reference(session), weakAyahAttempt);
     if (retry.status !== "updated") throw new Error(`retry not accepted: ${retry.status}`);
 
     expect(retry.action.kind).toBe("hold-uncertain");
@@ -327,7 +327,7 @@ describe("trusted correction loop — the server holds the full-ayah requirement
 
   it("a supported full-ayah retry advances and clears the correction", async () => {
     const session = await reciteAyahSession();
-    const done = applyTrustedTutorRecitation(reference(session), completedAyahAttempt);
+    const done = await applyTrustedTutorRecitation(reference(session), completedAyahAttempt);
     if (done.status !== "updated") throw new Error(`completion not accepted: ${done.status}`);
 
     expect(done.action.kind).toBe("continue-recitation");

@@ -128,6 +128,8 @@ export function classifyAttemptFailure(
 export type ReviewRequestFailureKind =
   /** The server throttled the client. */
   | "rate-limited"
+  /** The server is up, but a store it needs is not. Nothing was lost. */
+  | "temporarily-unavailable"
   /** The request never reached the server: device network, not the service. */
   | "connection-failed"
   /** Anything else, including server-side rejections with their own copy. */
@@ -146,6 +148,7 @@ export type ReviewRequestFailureKind =
 export function classifyReviewRequestError(error: unknown): ReviewRequestFailureKind {
   const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
   if (code === "TOO_MANY_REQUESTS") return "rate-limited";
+  if (code === "SERVICE_UNAVAILABLE") return "temporarily-unavailable";
   if (typeof code === "string" && code.length > 0) return "unknown";
   if (error instanceof TypeError) return "connection-failed";
   const message = error instanceof Error ? error.message : "";

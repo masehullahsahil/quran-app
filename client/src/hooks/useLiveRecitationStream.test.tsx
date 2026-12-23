@@ -17,6 +17,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  LIVE_PAUSE,
   LIVE_RETRY,
   useLiveRecitationStream,
   type LiveRecitationStream,
@@ -55,7 +56,17 @@ class DeterministicFileReader {
   }
 }
 
+/** What a tRPC error looks like once it has crossed the network. */
+const serverError = (code: string, extra: Record<string, unknown> = {}) => () =>
+  Promise.reject(Object.assign(new Error("refused"), { data: { code, ...extra } }));
+const applied = (sequence: number) => ({
+  acknowledgement: { status: "applied", sequence, appliedSequence: sequence },
+  nextChannel: "keep-listening", recognitionStatus: "transcribed", stream: null, event: null, tutor: null,
+});
+let startImpl: () => Promise<unknown> = () => Promise.resolve(startLiveAnswer);
+
 const startLiveAnswer = {
+  chunkIntervalMs: 2_000,
   stream: { streamId: "stream-1", lastSequence: 0 },
   nextChannel: "keep-listening" as const,
   tutor: null,
@@ -64,7 +75,7 @@ const startLiveAnswer = {
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     recitation: {
-      startLive: { useMutation: () => ({ mutateAsync: () => Promise.resolve(startLiveAnswer) }) },
+      startLive: { useMutation: () => ({ mutateAsync: () => startImpl() }) },
       ingestLiveAudio: { useMutation: () => ({ mutateAsync: (payload: unknown) => ingestImpl(payload) }) },
     },
   },
@@ -157,6 +168,7 @@ beforeEach(() => {
   instrumented.length = 0;
   traces.length = 0;
   ingestImpl = networkDown;
+  startImpl = () => Promise.resolve(startLiveAnswer);
 });
 
 afterEach(async () => {
@@ -341,5 +353,98 @@ describe("interim attempt lifecycle tracing", () => {
     await waitForFirstAttempt();
     expect(latest?.awaitingAnswer).toBe(true);
     expect(traces).toEqual([]);
+  });
+});
+
+describe("when the server says not now", () => {
+  const settle = () => act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); });
+  const wait = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); await settle(); };
+  const send = async () => { await act(async () => { latest?.sendInterim(chunk()); }); await settle(); };
+  let sent: Array<{ chunkId: string; sequence: number }> = [];
+  /** Answer each request with the next of these, then with `applied`. */
+  const answers = (...script: Array<() => Promise<unknown>>) => {
+    sent = [];
+    ingestImpl = (payload) => {
+      const request = payload as { chunkId: string; sequence: number };
+      sent.push(request);
+      return (script.shift() ?? (() => Promise.resolve(applied(request.sequence))))();
+    };
+  };
+  async function openStream() {
+    await renderStream(baseInput());
+    await settle();
+    expect(latest?.open).toBe(true);
+  }
+
+  it("uses the pace the server set", async () => {
+    await openStream();
+    expect(latest?.chunkIntervalMs).toBe(2_000);
+  });
+
+  it("sends nothing until a rate limit resets, then carries on in the same stream", async () => {
+    answers(serverError("TOO_MANY_REQUESTS", { retryAfterSeconds: 30 }));
+    await openStream();
+    await send();
+    await wait(29_000);
+    await send();
+    expect(sent).toHaveLength(1);
+    expect(latest).toMatchObject({ open: true, interimAbandoned: false, awaitingAnswer: false });
+
+    await wait(1_000);
+    await send();
+    // Newer audio, in the sequence the refused chunk never used.
+    expect(sent.map((request) => request.sequence)).toEqual([1, 1]);
+    expect(sent[1].chunkId).not.toBe(sent[0].chunkId);
+    expect(latest).toMatchObject({ open: true, interimAbandoned: false });
+  });
+
+  it("survives any number of rate limits", async () => {
+    answers(...Array.from({ length: 6 }, () => serverError("TOO_MANY_REQUESTS", { retryAfterSeconds: 1 })));
+    await openStream();
+    for (let i = 0; i < 7; i += 1) { await send(); await wait(1_000); }
+    expect(sent).toHaveLength(7);
+    expect(latest).toMatchObject({ open: true, interimAbandoned: false });
+  });
+
+  it("asks the same question again, however long the lesson store is down", async () => {
+    answers(...Array.from({ length: 5 }, () => serverError("SERVICE_UNAVAILABLE")));
+    await openStream();
+    await send();
+    await wait(LIVE_RETRY.delayMs * 2);
+    expect(sent).toHaveLength(1);
+    for (let i = 0; i < 5; i += 1) await wait(LIVE_PAUSE.unavailableMs);
+    expect(sent).toHaveLength(6);
+    expect(new Set(sent.map((request) => request.chunkId)).size).toBe(1);
+    expect(latest).toMatchObject({ open: true, interimAbandoned: false, awaitingAnswer: false });
+  });
+
+  it("opens the stream once the lesson store is back", async () => {
+    let opens = 0;
+    startImpl = () => {
+      opens += 1;
+      return opens < 3 ? serverError("SERVICE_UNAVAILABLE")() : Promise.resolve(startLiveAnswer);
+    };
+    await renderStream(baseInput());
+    await settle();
+    expect(latest?.open).toBe(false);
+    expect(opens).toBe(1);
+    await wait(LIVE_PAUSE.unavailableMs);
+    await wait(LIVE_PAUSE.unavailableMs);
+    expect(opens).toBe(3);
+    expect(latest?.open).toBe(true);
+  });
+
+  it("does not retry a chunk the server failed on, and gives up only when they all fail", async () => {
+    answers(serverError("BAD_GATEWAY"), serverError("BAD_GATEWAY"), () => Promise.resolve(applied(1)),
+      serverError("BAD_GATEWAY"), serverError("BAD_GATEWAY"), serverError("BAD_GATEWAY"));
+    await openStream();
+    await send();
+    await wait(LIVE_RETRY.delayMs * 3);
+    expect(sent).toHaveLength(1);
+    for (let i = 0; i < 4; i += 1) await send();
+    expect(latest?.interimAbandoned).toBe(false);
+    await send();
+    expect(sent).toHaveLength(6);
+    expect(latest?.interimAbandoned).toBe(true);
   });
 });

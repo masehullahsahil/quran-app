@@ -3,7 +3,7 @@
  *
  * This is what makes mid-ayah interruption real rather than a shape waiting for
  * one. While the learner is reciting, `useContinuousTutorAudio` cuts a rolling
- * chunk every `interimChunkMs`; this hook sends each one to
+ * chunk at the pace the server set; this hook sends each one to
  * `recitation.ingestLiveAudio`, where the server transcribes it, aligns it
  * against the canonical ayah, and — only once its stability rule holds — emits
  * `word-omitted` and tells the browser to interrupt.
@@ -89,6 +89,7 @@ import {
   type AttemptSkipReason,
   type AttemptTraceFn,
 } from "@/lib/validationCapture";
+import { HANDS_FREE_TIMING } from "@/lib/handsFreePlan";
 import type { InterimTurnAudio } from "./useContinuousTutorAudio";
 
 export type UseLiveRecitationStreamInput = {
@@ -158,6 +159,32 @@ export const LIVE_RETRY = {
   delayMs: 400,
 } as const;
 
+/**
+ * Waiting when the server answered "not now".
+ *
+ * Neither case ends live tracking: a limit clears by itself at a known time,
+ * and an unavailable lesson store still has the lesson in it.
+ */
+export const LIVE_PAUSE = {
+  /** Used for a rate limit whose answer did not say how long to wait. */
+  rateLimitedMs: 60_000,
+  unavailableMs: 5_000,
+} as const;
+
+/** How a failed request is handled. Decided by whether the server answered. */
+function classifyLiveFailure(error: unknown): "network" | "rate-limited" | "unavailable" | "server-error" {
+  const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
+  if (code === "TOO_MANY_REQUESTS") return "rate-limited";
+  if (code === "SERVICE_UNAVAILABLE") return "unavailable";
+  return typeof code === "string" ? "server-error" : "network";
+}
+
+/** How long a rate-limited answer asked to wait. */
+export function rateLimitPauseMs(error: unknown): number {
+  const seconds = (error as { data?: { retryAfterSeconds?: unknown } } | null)?.data?.retryAfterSeconds;
+  return typeof seconds === "number" && seconds > 0 ? seconds * 1_000 : LIVE_PAUSE.rateLimitedMs;
+}
+
 /** The exact request, kept so a retry can be the same logical input. */
 type LiveIngestPayload = {
   session: LiveSessionReference;
@@ -193,6 +220,8 @@ export type LiveRecitationStream = {
    * turns, and the learner is never stuck waiting on a stream that is gone.
    */
   interimAbandoned: boolean;
+  /** How often the server wants rolling audio from this learner. */
+  chunkIntervalMs: number;
 };
 
 /** A blob as the routes want it: base64, without the data-URL prefix. */
@@ -230,6 +259,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
   const [directive, setDirective] = useState<LiveListeningDirective>("wait");
   const [awaitingAnswer, setAwaitingAnswer] = useState(false);
   const [interimAbandoned, setInterimAbandoned] = useState(false);
+  const [chunkIntervalMs, setChunkIntervalMs] = useState<number>(HANDS_FREE_TIMING.interimChunkMs);
 
   const streamIdRef = useRef<string | null>(null);
   /** The last sequence the server says it applied. The next one is this plus 1. */
@@ -237,6 +267,11 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
   /** The request whose outcome is unknown, retained exactly for retry. */
   const unresolvedRef = useRef<UnresolvedRequest | null>(null);
   const inFlightRef = useRef(false);
+  /** Nothing is sent before this time. The server asked for the wait. */
+  const pausedUntilRef = useRef(0);
+  /** Requests in a row the server answered with an error of its own. */
+  const serverErrorsRef = useRef(0);
+  const reopenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** How many chunks this browser has sent. Only ever used to make ids unique. */
   const sentCountRef = useRef(0);
@@ -258,6 +293,8 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
    * opens now. The lost key itself never does.
    */
   const [lostCount, setLostCount] = useState(0);
+  /** Bumped to run the open effect again after the lesson store was down. */
+  const [reopenCount, setReopenCount] = useState(0);
   /**
    * The tutor session every piece of stream state above belongs to: the open
    * stream, its sequence, an outstanding request, an abandonment, a lost key.
@@ -294,6 +331,10 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
 
   const closeStream = useCallback(() => {
     clearRetry();
+    if (reopenTimerRef.current !== null) {
+      clearTimeout(reopenTimerRef.current);
+      reopenTimerRef.current = null;
+    }
     openGenerationRef.current += 1;
     streamIdRef.current = null;
     appliedSequenceRef.current = 0;
@@ -342,7 +383,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
     }
 
     if (answer.acknowledgement.status === "lost-stream") {
-      // The stream is gone — a serverless instance was recycled. Fail closed:
+      // The stream is gone: it went unused past its lifetime. Fail closed:
       // stop streaming rather than sending chunks into a stream nobody holds.
       // The lesson itself is a separate question, and the next finalised turn
       // is what answers it.
@@ -424,6 +465,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         // only the current stream's bookkeeping is this request's to clear.
         if (current()) {
           unresolvedRef.current = null;
+          serverErrorsRef.current = 0;
           setAwaitingAnswer(false);
         }
         emitAttemptTrace(latest.current.onAttemptTrace, {
@@ -455,7 +497,14 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         }
       })
       .catch((error: unknown) => {
-        request.attempts += 1;
+        const failure = classifyLiveFailure(error);
+        // Counts tries that went unanswered. A store that is down answered, and
+        // the same request is asked again later without using up a retry.
+        if (failure !== "unavailable") request.attempts += 1;
+        if (failure === "server-error") serverErrorsRef.current += 1;
+        const giveUp = failure === "network"
+          ? request.attempts >= LIVE_RETRY.maxAttempts
+          : failure === "server-error" && serverErrorsRef.current >= LIVE_RETRY.maxAttempts;
         // A request for a stream already closed (or a previous session's) is
         // not retried and cannot abandon the stream that replaced it.
         if (!current()) return;
@@ -464,14 +513,23 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
           stage: "submission.failed",
           details: {
             route: "live",
-            attempt: request.attempts,
+            attempt: sendAttempt,
             elapsedMs: Date.now() - sentAtMs,
             errorCode: attemptErrorCode(error),
-            willRetry: request.attempts < LIVE_RETRY.maxAttempts,
+            willRetry: failure === "unavailable" || failure === "network" && !giveUp,
             streamId: streamIdForTrace,
           },
         });
-        if (request.attempts >= LIVE_RETRY.maxAttempts) {
+        if (failure === "rate-limited" || failure === "server-error" && !giveUp) {
+          // The server answered: this audio was not applied, so there is
+          // nothing to resolve. The next chunk contains it, and goes when the
+          // limit has cleared.
+          if (failure === "rate-limited") pausedUntilRef.current = Date.now() + rateLimitPauseMs(error);
+          unresolvedRef.current = null;
+          setAwaitingAnswer(false);
+          return;
+        }
+        if (giveUp) {
           // Bounded. The live path is down; the lesson continues on finalised
           // turns, and nothing about the Quran is invented to cover the gap.
           // This was previously silent, which made "the tutor stopped
@@ -493,8 +551,16 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         retryTimerRef.current = setTimeout(() => {
           retryTimerRef.current = null;
           const pending = unresolvedRef.current;
-          if (pending && !inFlightRef.current) attempt(pending);
-        }, LIVE_RETRY.delayMs);
+          if (!pending || inFlightRef.current) return;
+          if (failure === "unavailable" && latest.current.reference?.revision !== pending.payload.session.revision) {
+            // The lesson moved on while the store was down. An answer about
+            // where it used to be has nothing left to say.
+            unresolvedRef.current = null;
+            setAwaitingAnswer(false);
+            return;
+          }
+          attempt(pending);
+        }, failure === "unavailable" ? LIVE_PAUSE.unavailableMs : LIVE_RETRY.delayMs);
       })
       .finally(() => {
         if (current()) inFlightRef.current = false;
@@ -564,6 +630,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
           elapsedMs: Date.now() - openRequestedAtMs,
           tutorStatus: answer.tutor?.status,
         });
+        if (answer.chunkIntervalMs) setChunkIntervalMs(answer.chunkIntervalMs);
         if (!answer.stream) {
           // Stale, lost, or a lesson in a state that cannot be streamed.
           // Nothing is invented from here.
@@ -577,7 +644,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         setOpen(true);
         setChannel(answer.nextChannel);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (openGenerationRef.current !== generation) return;
         latest.current.onInstrument?.("stream.opened", {
           outcome: "failed",
@@ -587,8 +654,17 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
         // and a later revision may open a stream successfully.
         streamIdRef.current = null;
         setOpen(false);
+        if (classifyLiveFailure(error) !== "unavailable") return;
+        // The lesson is still there; only its store did not answer. Ask again
+        // for this same revision instead of losing live tracking until the next.
+        reopenTimerRef.current = setTimeout(() => {
+          reopenTimerRef.current = null;
+          if (openGenerationRef.current !== generation) return;
+          openedForRef.current = null;
+          setReopenCount((count) => count + 1);
+        }, LIVE_PAUSE.unavailableMs);
       });
-  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, canStartLive, lostCount, closeStream, setChannel]);
+  }, [input.enabled, input.reference?.sessionId, input.reference?.revision, canStartLive, lostCount, reopenCount, closeStream, setChannel]);
 
   useEffect(() => () => closeStream(), [closeStream]);
 
@@ -616,6 +692,7 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
     // about the lesson.
     if (!acceptsInterimAudio(directiveRef.current)) return skip("directive-refused");
     if (chunk.scope !== "ayah") return skip("not-ayah-scope");
+    if (Date.now() < pausedUntilRef.current) return skip("paused-by-server");
     // One uncertain request at a time, and newer audio never leapfrogs it. The
     // next cumulative sample contains everything this one would have, so
     // dropping costs nothing; sending would ask the server a different question
@@ -678,5 +755,5 @@ export function useLiveRecitationStream(input: UseLiveRecitationStreamInput): Li
       });
   }, [attempt, ingest]);
 
-  return { open, directive, sendInterim, awaitingAnswer, interimAbandoned };
+  return { open, directive, sendInterim, awaitingAnswer, interimAbandoned, chunkIntervalMs };
 }

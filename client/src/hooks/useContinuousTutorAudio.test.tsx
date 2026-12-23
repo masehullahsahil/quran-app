@@ -372,6 +372,21 @@ describe("rolling audio", () => {
     }
   });
 
+  it("cuts at the pace the server set, even when it arrives mid-turn", async () => {
+    vi.useFakeTimers();
+    const interval = vi.spyOn(globalThis, "setInterval");
+    const paces = () => interval.mock.calls.map(([, ms]) => ms).filter((ms) => (ms ?? 0) >= 1_000);
+    try {
+      await act(async () => controller.listen("ayah"));
+      expect(paces()).toEqual([HANDS_FREE_TIMING.interimChunkMs]);
+      await act(async () => controller.setInterimPace(2_000));
+      expect(paces()).toEqual([HANDS_FREE_TIMING.interimChunkMs, 2_000]);
+    } finally {
+      interval.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("stops cutting the moment the turn closes", async () => {
     vi.useFakeTimers();
     try {

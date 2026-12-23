@@ -869,6 +869,8 @@ export type AttemptSkipReason =
   | "not-ayah-scope"
   /** Interim: a previous chunk's outcome is still unknown; this one is dropped. */
   | "request-outstanding"
+  /** Interim: the server said to wait (a limit, or its lesson store is down). */
+  | "paused-by-server"
   /** Interim: the stream closed or changed while the chunk was encoding. */
   | "stream-changed";
 

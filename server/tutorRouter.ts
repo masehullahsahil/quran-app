@@ -16,6 +16,15 @@ import {
   type TutorRecitationEvidence,
 } from "@shared/liveTutor";
 import type { LiveWordOmittedEvent } from "@shared/liveRecitation";
+import {
+  TUTOR_SESSION_TTL_SECONDS,
+  TutorStateUnavailableError,
+  getTutorStateStore,
+  resetTutorMemoryForTests,
+  tutorStateKey,
+  type TutorStateChange,
+  type TutorStateEntry,
+} from "./tutorStateStore";
 
 export const tutorSessionReferenceSchema = z.object({
   sessionId: z.string().min(1).max(200),
@@ -76,18 +85,27 @@ const startInput = z.object({
   if (input.ayah > input.totalAyahs) ctx.addIssue({ code: "custom", path: ["ayah"], message: "ayah_exceeds_surah_length" });
 });
 
-const LIVE_TUTOR_STORE = Symbol.for("quran-app.live-tutor-sessions");
-const globalStore = globalThis as typeof globalThis & { [LIVE_TUTOR_STORE]?: Map<string, LiveTutorSession> };
-globalStore[LIVE_TUTOR_STORE] ??= new Map<string, LiveTutorSession>();
-const sessions = globalStore[LIVE_TUTOR_STORE];
-const MAX_EPHEMERAL_SESSIONS = 500;
+function sessionEntry(session: LiveTutorSession): TutorStateEntry {
+  return { version: String(session.revision), payload: JSON.stringify(session) };
+}
 
-function saveSession(session: LiveTutorSession) {
-  sessions.delete(session.sessionId);
-  sessions.set(session.sessionId, session);
-  if (sessions.size <= MAX_EPHEMERAL_SESSIONS) return;
-  const oldest = sessions.keys().next().value;
-  if (oldest) sessions.delete(oldest);
+export function tutorSessionCreation(session: LiveTutorSession): TutorStateChange {
+  return {
+    key: tutorStateKey("session", session.sessionId),
+    expect: null,
+    action: { type: "set", entry: sessionEntry(session), ttlSeconds: TUTOR_SESSION_TTL_SECONDS },
+  };
+}
+
+/** Requires the stored lesson to still be at the revision this one was decided from. */
+export function tutorSessionChange(previous: LiveTutorSession, next: LiveTutorSession): TutorStateChange {
+  return {
+    key: tutorStateKey("session", previous.sessionId),
+    expect: String(previous.revision),
+    action: next === previous
+      ? { type: "touch", ttlSeconds: TUTOR_SESSION_TTL_SECONDS }
+      : { type: "set", entry: sessionEntry(next), ttlSeconds: TUTOR_SESSION_TTL_SECONDS },
+  };
 }
 
 function handoff(status: "updated" | "rejected" | "stale", turn: LiveTutorTurn): TutorHandoffResult {
@@ -103,8 +121,16 @@ function lostHandoff(): TutorHandoffResult {
   };
 }
 
-export function getTrustedTutorSession(reference: TutorSessionReference): TutorSessionLookup {
-  const trusted = sessions.get(reference.sessionId);
+/**
+ * The lesson as every server sees it. `lost` means the store answered and has no
+ * such lesson; a store that did not answer throws instead.
+ */
+export async function getTrustedTutorSession(reference: TutorSessionReference): Promise<TutorSessionLookup> {
+  const entry = await getTutorStateStore().readAndRenew(
+    tutorStateKey("session", reference.sessionId),
+    TUTOR_SESSION_TTL_SECONDS,
+  );
+  const trusted = entry ? JSON.parse(entry.payload) as LiveTutorSession : null;
   if (!trusted) return { status: "lost", handoff: lostHandoff() };
   if (trusted.revision !== reference.revision) {
     return { status: "stale", handoff: handoff("stale", staleLiveTutorTurn(trusted)) };
@@ -112,7 +138,27 @@ export function getTrustedTutorSession(reference: TutorSessionReference): TutorS
   return { status: "current", session: trusted };
 }
 
-/** Internal bridge only: no public schema accepts this evidence object. */
+/**
+ * Save a decided turn, or report that the lesson moved first. The live
+ * correction and the finished recording may be decided at the same moment on two
+ * servers; whichever saves second gets `stale` and changes nothing.
+ */
+async function commitTutorTurn(previous: LiveTutorSession, turn: LiveTutorTurn): Promise<TutorHandoffResult> {
+  if (!turn.accepted) return handoff("rejected", turn);
+  const saved = await getTutorStateStore().swap([tutorSessionChange(previous, turn.session)]);
+  if (saved.ok) return handoff("updated", turn);
+  return supersededTutorHandoff(previous);
+}
+
+/** The answer for a decision that lost the race to another request. */
+export async function supersededTutorHandoff(reference: TutorSessionReference): Promise<TutorHandoffResult> {
+  const lookup = await getTrustedTutorSession({ sessionId: reference.sessionId, revision: reference.revision });
+  // Still at the revision the write expected: the entry expired and was not
+  // replaced, or the store contradicts itself. Neither may be called applied.
+  if (lookup.status === "current") throw new TutorStateUnavailableError();
+  return lookup.handoff;
+}
+
 /**
  * The word pointer the authoritative evaluation boundary feeds to
  * followRecitation. While the learner owes the full ayah after a correction,
@@ -126,15 +172,15 @@ export function authoritativeRecitationWordIndex(session: LiveTutorSession): num
   return session.activeCorrection?.stage === "recite-ayah" ? 1 : session.expectedWordIndex;
 }
 
-export function applyTrustedTutorRecitation(
-  reference: TutorSessionReference,
-  attempt: TrustedTutorRecitation,
-): TutorHandoffResult {
-  const lookup = getTrustedTutorSession(reference);
-  if (lookup.status !== "current") return lookup.handoff;
+/** Internal bridge only: no public schema accepts this evidence object. */
+export function decideTutorRecitation(session: LiveTutorSession, attempt: TrustedTutorRecitation): TutorHandoffResult {
+  const turn = applyLiveTutorEvent(session, recitationEvent(attempt));
+  return handoff(turn.accepted ? "updated" : "rejected", turn);
+}
 
-  const turn = applyLiveTutorEvent(lookup.session, {
-    type: "recitation",
+function recitationEvent(attempt: TrustedTutorRecitation) {
+  return {
+    type: "recitation" as const,
     evidence: {
       scope: attempt.result.attemptScope,
       surah: attempt.surah,
@@ -143,19 +189,23 @@ export function applyTrustedTutorRecitation(
       correctionSession: attempt.result.correctionSession,
       focusedWordResult: attempt.result.focusedWordResult,
     },
-  });
-  if (turn.accepted) saveSession(turn.session);
-  return handoff(turn.accepted ? "updated" : "rejected", turn);
+  };
 }
 
-/** Internal-only bridge from deterministic live alignment into #53 correction state. */
-export function applyTrustedTutorLiveOmission(
+export async function applyTrustedTutorRecitation(
   reference: TutorSessionReference,
-  omission: LiveWordOmittedEvent,
-): TutorHandoffResult {
-  const lookup = getTrustedTutorSession(reference);
+  attempt: TrustedTutorRecitation,
+): Promise<TutorHandoffResult> {
+  const lookup = await getTrustedTutorSession(reference);
   if (lookup.status !== "current") return lookup.handoff;
-  const session = lookup.session;
+  return commitTutorTurn(lookup.session, applyLiveTutorEvent(lookup.session, recitationEvent(attempt)));
+}
+
+/**
+ * Internal-only bridge from deterministic live alignment into #53 correction
+ * state. Decides only: the caller saves it together with the live stream.
+ */
+export function decideTutorLiveOmission(session: LiveTutorSession, omission: LiveWordOmittedEvent): TutorHandoffResult {
   if (
     session.activeCorrection ||
     omission.surah !== session.surah ||
@@ -174,7 +224,7 @@ export function applyTrustedTutorLiveOmission(
     recognition: "not-recognised" as const,
     attemptsOnTarget: 0,
   };
-  return applyTrustedTutorRecitation(reference, {
+  return decideTutorRecitation(session, {
     surah: session.surah,
     ayah: session.ayah,
     result: {
@@ -202,31 +252,30 @@ export function applyTrustedTutorLiveOmission(
   });
 }
 
-export function rejectTrustedTutorRecitation(reference: TutorSessionReference): TutorHandoffResult {
-  const lookup = getTrustedTutorSession(reference);
+export async function rejectTrustedTutorRecitation(reference: TutorSessionReference): Promise<TutorHandoffResult> {
+  const lookup = await getTrustedTutorSession(reference);
   if (lookup.status !== "current") return lookup.handoff;
   return handoff("rejected", inconsistentLiveTutorTurn(lookup.session));
 }
 
 export function resetLiveTutorSessionsForTests() {
-  sessions.clear();
+  resetTutorMemoryForTests("session");
 }
 
 export const tutorRouter = router({
-  start: publicProcedure.input(startInput).mutation(({ input }) => {
+  start: publicProcedure.input(startInput).mutation(async ({ input }) => {
     const turn = createLiveTutorSession({ sessionId: randomUUID(), ...input });
-    saveSession(turn.session);
+    const created = await getTutorStateStore().swap([tutorSessionCreation(turn.session)]);
+    if (!created.ok) throw new TutorStateUnavailableError();
     return turn;
   }),
   turn: publicProcedure.input(z.object({
     session: tutorSessionReferenceSchema,
     event: publicTutorEventSchema,
-  }).strict()).mutation(({ input }) => {
-    const lookup = getTrustedTutorSession(input.session);
+  }).strict()).mutation(async ({ input }) => {
+    const lookup = await getTrustedTutorSession(input.session);
     if (lookup.status !== "current") return lookup.handoff;
 
-    const turn = applyLiveTutorEvent(lookup.session, input.event);
-    if (turn.accepted) saveSession(turn.session);
-    return handoff(turn.accepted ? "updated" : "rejected", turn);
+    return commitTutorTurn(lookup.session, applyLiveTutorEvent(lookup.session, input.event));
   }),
 });

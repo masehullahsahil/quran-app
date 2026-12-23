@@ -30,6 +30,9 @@ export const LIVE_INPUT_ACKNOWLEDGEMENTS = [
   "lost-stream",
 ] as const;
 
+/** Time between rolling chunks. The server picks one per learner in `startLive`. */
+export const LIVE_CHUNK_INTERVAL_MS = { guest: 4_000, signedIn: 2_000 } as const;
+
 export type LiveRecognitionState = (typeof LIVE_RECOGNITION_STATES)[number];
 export type LiveStreamPhase = (typeof LIVE_STREAM_PHASES)[number];
 export type LiveListeningDirective = (typeof LIVE_LISTENING_DIRECTIVES)[number];

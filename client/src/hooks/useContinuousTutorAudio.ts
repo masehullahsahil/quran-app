@@ -198,6 +198,8 @@ export type ContinuousTutorAudio = {
   setPageAudio: (playing: boolean) => void;
   /** An attempt is with the server. Blocks a new turn until it is not. */
   setChecking: (checking: boolean) => void;
+  /** How often to cut rolling audio, as the server set it for this learner. */
+  setInterimPace: (intervalMs: number) => void;
   /** The learner stepped away. The lesson's place is not this hook's business. */
   pause: () => void;
   /** Back from a pause. Does not itself open a turn — the tutor decides that. */
@@ -279,6 +281,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
   const turnCounterRef = useRef(0);
   const openTurnRef = useRef<OpenTurn | null>(null);
   const interimTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const interimPaceRef = useRef<number>(HANDS_FREE_TIMING.interimChunkMs);
   const stateRef = useRef<TutorAudioState>("idle");
   const activeRef = useRef(false);
   const checkingRef = useRef(false);
@@ -629,6 +632,15 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     });
   }, []);
 
+  const setInterimPace = useCallback((intervalMs: number) => {
+    if (interimPaceRef.current === intervalMs) return;
+    interimPaceRef.current = intervalMs;
+    // The answer that sets the pace can arrive after a turn is already open.
+    if (interimTimerRef.current === null) return;
+    clearInterval(interimTimerRef.current);
+    interimTimerRef.current = setInterval(cutInterim, intervalMs);
+  }, [cutInterim]);
+
   const listen = useCallback((nextScope: TutorTurnScope) => {
     if (!activeRef.current || !streamRef.current) return;
     if (checkingRef.current) return;
@@ -705,7 +717,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
       turn.armed = true;
       stopInterimTimer();
       if (nextScope === "ayah" && callbacks.current.onInterim) {
-        interimTimerRef.current = setInterval(cutInterim, HANDS_FREE_TIMING.interimChunkMs);
+        interimTimerRef.current = setInterval(cutInterim, interimPaceRef.current);
       }
       // Ungate before arming, or the first frames of the learner's turn are
       // dropped as if the app were still speaking.
@@ -879,6 +891,7 @@ export function useContinuousTutorAudio(input: UseContinuousTutorAudioInput): Co
     releasePlayback,
     setPageAudio,
     setChecking,
+    setInterimPace,
     pause,
     resume,
     stop,
