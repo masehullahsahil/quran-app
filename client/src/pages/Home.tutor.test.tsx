@@ -1100,6 +1100,48 @@ describe("staff transcript diagnostics", () => {
     expect(diagnostics()!.querySelectorAll("article")).toHaveLength(0);
   });
 
+  it.each([
+    ["another admin signs in", { ...admin, id: 2 }],
+    ["the same admin signs in again", admin],
+  ])("drops a review that arrives after sign-out, even once %s", async (_name, next) => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
+    auth.user = admin;
+    evaluatorWillReturn(() => held(1));
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mutationMocks.recitationEvaluateWithTutor.mockImplementation(async (input: Parameters<typeof trustedRecitation>[0]) => {
+      await gate;
+      return trustedRecitation(input);
+    });
+    await mount();
+    await openLesson();
+    await recordThroughTutor();
+    expect(attempts).toEqual([]);
+
+    auth.user = null;
+    await mount();
+    auth.user = next;
+    await mount();
+    release();
+    await settle();
+    expect(attempts).toEqual(["ayah"]);
+    expect(diagnostics()!.querySelectorAll("article")).toHaveLength(0);
+    expect(text()).not.toContain(heardText(1));
+  });
+
+  it("does not show one admin's attempts to the next", async () => {
+    vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
+    auth.user = admin;
+    evaluatorWillReturn(() => held(1));
+    await mount();
+    await openLesson();
+    await recordThroughTutor();
+    expect(diagnostics()!.querySelectorAll("article")).toHaveLength(1);
+    auth.user = { ...admin, id: 2 };
+    await mount();
+    expect(diagnostics()!.querySelectorAll("article")).toHaveLength(0);
+  });
+
   it("never stores, logs or sends a transcript", async () => {
     vi.stubEnv("VITE_RECITATION_DIAGNOSTICS", "1");
     auth.user = admin;

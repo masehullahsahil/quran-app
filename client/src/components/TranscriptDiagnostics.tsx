@@ -7,7 +7,7 @@
  * flag on and an admin signed in. Labels are English because staff read them,
  * learners do not.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AlignedWord, VerseFollowingResult } from "@shared/verseFollowing";
 import type { FocusedWordResult } from "@shared/wordCorrection";
 
@@ -34,23 +34,35 @@ export type DiagnosticAttempt = {
 
 type NumberedAttempt = DiagnosticAttempt & { number: number };
 
-/** The last few attempts, newest first. Forgets them when staff access ends. */
-export function useTranscriptDiagnostics(allowed: boolean) {
-  const [attempts, setAttempts] = useState<NumberedAttempt[]>([]);
+/**
+ * The last few attempts, newest first, for one signed-in admin (null: nobody).
+ *
+ * `access` is a fresh object each time that person changes, sign-out included.
+ * A review still in flight across the change holds the old one, so its late
+ * answer is dropped instead of reappearing for whoever signs in next.
+ */
+export function useTranscriptDiagnostics(viewerId: number | null) {
+  const access = useMemo(() => (viewerId === null ? null : { viewerId }), [viewerId]);
+  const currentAccess = useRef(access);
+  currentAccess.current = access;
+  const [held, setHeld] = useState<{ access: typeof access; attempts: NumberedAttempt[] }>({ access, attempts: [] });
 
   useEffect(() => {
-    if (!allowed) setAttempts((current) => (current.length ? [] : current));
-  }, [allowed]);
+    setHeld((current) => (current.access === access ? current : { access, attempts: [] }));
+  }, [access]);
 
   const record = useCallback((attempt: DiagnosticAttempt) => {
-    if (!allowed) return;
-    setAttempts((current) => [
-      { ...attempt, number: (current[0]?.number ?? 0) + 1 },
-      ...current,
-    ].slice(0, MAX_DIAGNOSTIC_ATTEMPTS));
-  }, [allowed]);
+    if (!access || currentAccess.current !== access) return;
+    setHeld((current) => {
+      const earlier = current.access === access ? current.attempts : [];
+      return {
+        access,
+        attempts: [{ ...attempt, number: (earlier[0]?.number ?? 0) + 1 }, ...earlier].slice(0, MAX_DIAGNOSTIC_ATTEMPTS),
+      };
+    });
+  }, [access]);
 
-  return { attempts: allowed ? attempts : [], record };
+  return { attempts: access && held.access === access ? held.attempts : [], record };
 }
 
 export function TranscriptDiagnostics({ attempts }: { attempts: NumberedAttempt[] }) {

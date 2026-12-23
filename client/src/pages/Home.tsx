@@ -571,7 +571,7 @@ export default function Home() {
   const me = trpc.auth.me.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   // Staff only, page memory only. See TranscriptDiagnostics.
   const transcriptDiagnosticsOn = transcriptDiagnosticsAllowed(import.meta.env.VITE_RECITATION_DIAGNOSTICS, me.data?.role);
-  const transcriptDiagnostics = useTranscriptDiagnostics(transcriptDiagnosticsOn);
+  const transcriptDiagnostics = useTranscriptDiagnostics(transcriptDiagnosticsOn ? me.data?.id ?? null : null);
   const syncProgress = trpc.learner.syncProgress.useMutation();
   const syncQaidaProgress = trpc.learner.syncQaidaProgress.useMutation();
   const recordMemorizationAttempt = trpc.learner.recordMemorizationAttempt.useMutation();
