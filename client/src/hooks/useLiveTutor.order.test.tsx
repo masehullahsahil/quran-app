@@ -66,3 +66,24 @@ it("still repeats a stale intent when nothing newer went out", async () => {
   expect(intents()).toEqual(["stop", "stop"]);
   expect(sent[1].session.revision).toBe(5);
 });
+
+it("stops being busy when a request hangs, so a lost Carry on can be asked again", async () => {
+  act(() => tutor.sendIntent("resume"));
+  await wait(3_000);
+  expect(tutor.busy).toBe(true);
+  await wait(1_500);
+  expect(tutor.busy).toBe(false);
+
+  act(() => tutor.sendIntent("resume"));
+  await wait(0);
+  expect(intents()).toEqual(["resume", "resume"]);
+  sent[1].answer({ status: "updated", session: session(2), action: {} });
+  await wait(0);
+  expect(tutor.busy).toBe(false);
+  // The first answer turning up late changes nothing.
+  sent[0].answer({ status: "stale", session: session(2), action: {} });
+  await wait(0);
+  expect(intents()).toEqual(["resume", "resume"]);
+  expect(tutor.busy).toBe(false);
+  expect(tutor.reference?.revision).toBe(2);
+});

@@ -273,6 +273,10 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
    * Unless something newer has gone out since. A request that hangs is only
    * waited for so long, and a delayed Finish asked again after the Start that
    * followed it would stop the lesson the learner has just started.
+   *
+   * For the same reason a request that hangs stops counting as `busy` and stops
+   * holding the queue: everything that repairs a lost press waits for `busy` to
+   * clear, and would otherwise wait for an answer that never comes.
    */
   const queue = useRef<Promise<unknown> | null>(null);
   const waiting = useRef(0);
@@ -281,6 +285,17 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
   const sendRaw = useCallback(
     async (event: PublicTutorEvent): Promise<TutorHandoff | null> => {
       const ahead = queue.current;
+      let mine: Promise<TutorHandoff | null> | null = null;
+      let stalled: ReturnType<typeof setTimeout> | undefined;
+      let counted = true;
+      const release = () => {
+        clearTimeout(stalled);
+        if (!counted) return;
+        counted = false;
+        waiting.current -= 1;
+        if (waiting.current === 0) setBusy(false);
+        if (queue.current === mine) queue.current = null;
+      };
       const run = async () => {
         if (ahead) {
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -288,6 +303,7 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
           clearTimeout(timer);
         }
         const sent = (lastSent.current += 1);
+        stalled = setTimeout(release, TURN_QUEUE_MAX_WAIT_MS);
         const answer = await sendOnce(event);
         if (answer?.status !== "stale" || event.type !== "intent" || sent !== lastSent.current) return answer;
         if (sessionRef.current?.sessionId !== answer.session.sessionId) return answer;
@@ -296,17 +312,14 @@ export function useLiveTutor(input: UseLiveTutorInput): LiveTutorController {
       };
       waiting.current += 1;
       setBusy(true);
-      const mine = run().then((answer) => {
+      mine = run().then((answer) => {
         // Before the next request in the queue names a revision.
         const held = sessionRef.current;
         if (answer?.session && held?.sessionId === answer.session.sessionId && held.revision < answer.session.revision) {
           sessionRef.current = answer.session;
         }
         return answer;
-      }).finally(() => {
-        waiting.current -= 1;
-        if (waiting.current === 0) setBusy(false);
-      });
+      }).finally(release);
       queue.current = mine;
       return mine;
     },

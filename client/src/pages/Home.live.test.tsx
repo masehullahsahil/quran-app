@@ -78,7 +78,7 @@ type LiveAnswer = {
  */
 type LiveControl = {
   /** Fail only this procedure, this many times, before it reaches the server. */
-  failNext?: { name: string; remaining: number };
+  failNext?: { name: string; remaining: number; /** Never answer, instead of failing. */ hangs?: boolean };
   /** Answer every tutor and live request with this error. */
   refuse?: { code: string; retryAfterSeconds?: number };
   turnDelayMs?: number;
@@ -156,6 +156,7 @@ vi.mock("@/lib/trpc", () => {
 
       if (control?.failNext && control.failNext.name === name && control.failNext.remaining > 0) {
         control.failNext.remaining -= 1;
+        if (control.failNext.hangs) return new Promise(() => {});
         throw new Error("network unreachable");
       }
 
@@ -1508,6 +1509,17 @@ describe("the last word is missing, and the learner comes back for it", () => {
     await say(LAST_WORD);
     expect(await until(() => shownAyah() === "03")).toBe(true);
   }, 15_000);
+
+  it("listens again when the Carry on request never answers", async () => {
+    await stopBeforeTheLastWord();
+    await until(listening);
+    await click(controlButton("handsfree.pause"));
+    control().failNext = { name: "tutor.turn", remaining: 1, hangs: true };
+    await click(controlButton("handsfree.resume"));
+    expect(await until(listening, 10_000)).toBe(true);
+    await say(LAST_WORD);
+    expect(await until(() => shownAyah() === "03")).toBe(true);
+  }, 20_000);
 
   it("listens when Start follows Finish before the server has answered", async () => {
     await stopBeforeTheLastWord();
