@@ -6,6 +6,10 @@ if [[ -z "${QURAN_EVALUATOR_API_KEY:-}" ]]; then
   exit 64
 fi
 
+# The model worker listens only inside this container. The live route still asks for a key.
+export QURAN_ACOUSTIC_API_KEY="${QURAN_ACOUSTIC_API_KEY:-$QURAN_EVALUATOR_API_KEY}"
+export QURAN_ACOUSTIC_SHADOW_API_KEY="${QURAN_ACOUSTIC_SHADOW_API_KEY:-$QURAN_ACOUSTIC_API_KEY}"
+
 python_pid=""
 node_pid=""
 

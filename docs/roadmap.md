@@ -29,7 +29,7 @@ Two are already in the repository, both hidden from learners:
 
 ## What we have measured
 
-Two trials, run on recordings, not on phones.
+Four trials, run on recordings, not on phones.
 
 **1. Learner clips marked correct as a whole.** Tilawa flagged 37 of 101. The flags
 were mostly missing shaddah (14) and heavy/light (14), then ghunnah (7), qalqalah
@@ -47,29 +47,49 @@ end of 5:109, on both engines. Full results and limits:
 | Ikhfa, أَنتَ | 17 of 64 / 1 of 64 | 44 of 64 / 0 of 64 |
 | Qalqalah when stopping, ٱلْغُيُوبِ | 27 of 58 / 9 of 100 | 56 of 58 / 9 of 100 |
 
+**3. Fresh takes, marked by someone else.** 453 more recordings by the same
+readers of the same words, with the marks QDAT's own authors gave.
+
+| Rule | Tilawa: caught / wrongly flagged | Muaalem: caught / wrongly flagged |
+| --- | --- | --- |
+| Full ghunnah, إِنَّكَ | 29 of 95 / 36 of 358 | 82 of 95 / 3 of 358 |
+| Ikhfa, أَنتَ | 46 of 222 / 0 of 229 | 128 of 222 / 0 of 229 |
+| Madd before a hamza, لَنَآ إِ | does not judge it | 129 of 200 / 4 of 247 |
+
 Tilawa misses most of these mistakes and sometimes corrects people who were
-right. Muaalem did much better, but on a benchmark its own makers built, and
-after the clip had finished rather than live. Neither can be shown to learners.
-Limits of this trial: one passage, one word for each rule, and an answer key no
-teacher of ours has checked.
+right. Muaalem did much better, now on two answer keys, one of them not its
+makers' own. It still missed about two in five missed ikhfas. Neither can be
+shown to learners.
+Limits of both trials: one passage, one word for each rule, the same readers, and
+no key a teacher of ours has checked. Tilawa's word trackers also learned from
+QDAT, so trial 3 is not a blind test for it.
+
+**4. Muaalem while the clip plays.** Judged live, it did as well on ghunnah and
+ikhfa as with the whole clip, but wrongly flagged more madds (7 of 82, not 1).
+Answers came about 1.4 seconds after the word, usually two words on, without
+counting the internet. It needs a server: one at about $0.18 an hour follows about
+two people. Details: [Muaalem live](muaalem-live.md).
 
 ## Rule by rule
 
-"Makers' figure" is what Tilawa's authors publish. We have not confirmed any of
-them.
+"Makers' figure" is what Tilawa's authors
+[publish](https://tilawa.dev/blog/tilawa-v5) for phone audio. Most were measured
+by changing which sound was expected on a correct recording, not on people's real
+mistakes. On the real mistakes we could test, it caught fewer: about 3 in 10
+ghunnahs rather than 8, and 27 of 58 qalqalahs rather than 6 in 10.
 
 | What a teacher corrects | Could Tilawa report it? | Makers' figure (caught) | Our evidence | Main gap |
 | --- | --- | --- | --- | --- |
-| Makhraj, letter swaps | Listed pairs only, such as ص/س and ق/ك | 58.8% | None | Says which letter was heard, not how to fix the tongue or throat |
-| Vowels (harakat) | Yes, one slip per word | 96.2% | 24 doubtful flags in 1,253 words | No recordings with real vowel mistakes |
-| Shaddah | Missing shaddah only | None found | 14 flags on "correct" clips | Unknown how many were false |
-| Madd | Only required long madds held too short | 75 to 95% on artificially shortened audio | None | Natural madd, optional madds and over-long madds are not judged |
-| Ghunnah, ikhfa | Yes, except idgham into و and ي | None found | Table above: weak | Idgham and iqlab not measured |
+| Makhraj, letter swaps | Listed pairs only, such as ص/س and ق/ك | 58.8% | No false flags in 1,255 words; no real mistakes to test | Says which letter was heard, not how to fix the tongue or throat |
+| Vowels (harakat) | Yes, one slip per word | 96.2% inside a word, 83.8% at the end | 24 doubtful flags in 1,253 words | No recordings with real vowel mistakes |
+| Shaddah | Missing shaddah only | 82.3% | 14 flags on "correct" clips | Unknown how many were false |
+| Madd | Only required long madds held too short | 83.7% | None for Tilawa. Muaalem: trial 3 | Natural madd, optional madds and over-long madds are not judged |
+| Ghunnah, ikhfa | Yes, except idgham into و and ي | 79.4% | Tables above: weak | Idgham and iqlab not measured |
 | Qalqalah | Yes | 61.4% | Table above: weak | Only one letter tested |
 | Heavy and light | ر and ل only | 92.8% | 14 flags on "correct" clips | The seven heavy letters are not checked; our label list has no heavy/light label |
 | Waqf endings | Partly: it notices a stop | None found | Only the qalqalah word above | Whether a stop is allowed is a teacher's ruling, not a sound |
 
-Quran Muaalem reports more letter qualities. Beyond the table above, we have not
+Quran Muaalem reports more letter qualities. Beyond the tables above, we have not
 measured it.
 
 ## Stages
@@ -92,7 +112,8 @@ needs that, because a rule can only be judged on the right letter.
 Progress and method: [rule evidence](rule-evidence.md).
 
 - Record results by rule, word and letter, for both engines. Done for Tilawa in
-  the staff panel, and for both on recordings.
+  the staff panel, and for both on recordings. Muaalem is built into the panel but
+  has no server yet.
 - Add planted-mistake takes for each rule: a short ghunnah, a light ص, a madd cut
   to two counts, a clear noon where ikhfa is due.
 - Have a qualified teacher listen to the 37 flagged clips and say which flags are

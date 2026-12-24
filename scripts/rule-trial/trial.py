@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Offline evidence by tajweed rule, on published recordings. Staff only.
 
-  prepare <qdat.parquet> <dir>   recordings and the answer key, rule by rule
+  prepare <bench.parquet> <dir>  recordings and the answer key, rule by rule
+  takes <bench.parquet> <dir> <qdat.parquet>...
+                                 fresh takes and QDAT's own marks instead
   muaalem <dir> [part of parts]  what Quran Muaalem claims about each
   score   <dir>                  the table in docs/rule-evidence.md
 
@@ -9,7 +11,9 @@
 output stay outside the repository. See docs/rule-evidence.md.
 """
 import collections
+import hashlib
 import json
+import random
 import re
 import subprocess
 import sys
@@ -19,7 +23,15 @@ from pathlib import Path
 # Repeats are length: four ن is a full ghunnah, ں is ikhfa, ڇ is qalqalah.
 FIRST_WORD = 8
 WRITTEN = ["قَاالُۥۥ", "لَاا", "عِلمَ", "لَنَاا", "ءِننننَكَ", "ءَںںںتَ", "عَللَاامُ", "لغُيُۥۥبڇ"]
-INNA, ANTA, ALLAM, GHUYUB = 4, 5, 6, 7
+LANA, INNA, ANTA, ALLAM, GHUYUB = 3, 4, 5, 6, 7
+
+# QDAT marks three things, 1 for done and 0 for not: the rule and word each is about.
+QDAT_MARKS = {
+    "separate_tide": ("madd, before a hamza", LANA),
+    "the_tight_noon": ("ghunnah", INNA),
+    "concealment": ("ikhfa", ANTA),
+}
+TAKES_PER_READER = 3
 
 
 def letters(word):
@@ -37,6 +49,9 @@ def facts(words):
         same_letters = letters(said) == letters(written)
         add("makhraj", same_letters or None)
         add("vowels", re.findall("[َُِ]", said) == re.findall("[َُِ]", written) if same_letters else None)
+        if index == LANA:
+            # Some ways of reciting Hafs keep this madd short. These readers were asked to hold it.
+            add("madd, before a hamza", said.count("ا") >= 4)
         if index in (INNA, ALLAM):
             add("shaddah", True if re.search("نن|لل", said) else False)
         if index == INNA:
@@ -51,6 +66,62 @@ def facts(words):
     return out
 
 
+def claimed_as(rule):
+    """The name an engine's claim about this rule goes by. Ikhfa is a kind of ghunnah."""
+    return rule.split(",")[0].replace("ikhfa", "ghunnah")
+
+
+def write_wav(path, audio):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "pipe:0", "-ac", "1", "-ar", "16000", str(path)],
+                   input=audio, check=True)
+
+
+def takes(bench, folder, parquets):
+    """A few takes from every reader, none of them in the benchmark, with QDAT's own marks.
+
+    Readers repeat the ayah up to ten times and are marked almost the same each
+    time, so more takes would look like more evidence than they are. Some
+    recordings are in QDAT twice, even under two readers. Those readers count as
+    one, and a rule the two copies are marked differently for is left out.
+    """
+    import pyarrow.parquet as pq
+
+    folder.mkdir(parents=True, exist_ok=True)
+    used = set(pq.read_table(bench, columns=["id"])["id"].to_pylist())
+    copies = collections.defaultdict(list)
+    for parquet in parquets:
+        for row in pq.read_table(parquet).to_pylist():
+            copies[hashlib.sha256(row["audio"]["bytes"]).hexdigest()].append(row)
+
+    same = {}
+
+    def reader(name):
+        while same.setdefault(name, name) != name:
+            name = same[name]
+        return name
+
+    for rows in copies.values():
+        for row in rows:
+            same[reader(row["original_id"].split("_")[0])] = reader(rows[0]["original_id"].split("_")[0])
+
+    by_reader = collections.defaultdict(list)
+    for digest, rows in sorted(copies.items()):
+        if not any(row["id"] in used for row in rows):
+            by_reader[reader(rows[0]["original_id"].split("_")[0])].append(rows)
+    clips = []
+    for name, recordings in sorted(by_reader.items()):
+        for rows in recordings[:TAKES_PER_READER]:
+            key = []
+            for column, (rule, index) in QDAT_MARKS.items():
+                marks = {row[column] for row in rows}
+                key.append((rule, FIRST_WORD + index, bool(marks.pop()) if len(marks) == 1 and None not in marks else None))
+            wav = f"{rows[0]['id']}.wav"
+            write_wav(folder / wav, rows[0]["audio"]["bytes"])
+            clips.append({"file": wav, "surah": 5, "ayah": 109, "age": rows[0]["age"], "reader": name, "key": key})
+    (folder / "clips.json").write_text(json.dumps(clips))
+    print(len(clips), "clips from", len(by_reader), "readers")
+
+
 def prepare(parquet, folder):
     import pyarrow.parquet as pq
 
@@ -61,8 +132,7 @@ def prepare(parquet, folder):
         if len(words) != len(WRITTEN):
             continue  # one reader repeated a sound; its words cannot be matched up
         wav = folder / f"{number}.wav"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "pipe:0", "-ac", "1", "-ar", "16000", str(wav)],
-                       input=row["audio"]["bytes"], check=True)
+        write_wav(wav, row["audio"]["bytes"])
         clips.append({"file": wav.name, "surah": 5, "ayah": 109, "age": row["age"], "key": facts(words)})
     (folder / "clips.json").write_text(json.dumps(clips))
     print(len(clips), "clips")
@@ -110,10 +180,28 @@ def muaalem(folder, part, parts):
         samples, rate = soundfile.read(folder / clip["file"], dtype="float32")
         heard = "".join(runtime.analyze(samples, rate)["phonemes"]["tokens"])
         claims[clip["file"]] = [
-            {"rule": rule.split(",")[0].replace("ikhfa", "ghunnah"), "word": word}
+            {"rule": claimed_as(rule), "word": word}
             for rule, word, ok in facts(split_words(heard)) if ok is False
         ]
     (folder / f"claims-muaalem-{part}.json").write_text(json.dumps(claims))
+
+
+def interval(marks):
+    """Where the true rate plausibly lies (95%), by drawing whole readers again and again, never single clips."""
+    readers = collections.defaultdict(list)
+    for name, flagged in marks:
+        readers[name].append(flagged)
+    groups, draw, rates = list(readers.values()), random.Random(0), []
+    flags = sum(flagged for _, flagged in marks)
+    if flags in (0, len(marks)):
+        # Drawing again can only repeat a perfect result. This is what that many readers can rule out.
+        edge = 0.025 ** (1 / len(groups))
+        return f"{'0% to ' if not flags else ''}{1 - edge if not flags else edge:.0%}{'' if not flags else ' to 100%'}, {len(groups)} readers"
+    for _ in range(2000):
+        picked = [flagged for group in draw.choices(groups, k=len(groups)) for flagged in group]
+        rates.append(sum(picked) / len(picked))
+    rates.sort()
+    return f"{rates[50]:.0%} to {rates[1949]:.0%}, {len(groups)} readers"
 
 
 def score(folder):
@@ -124,20 +212,24 @@ def score(folder):
             claims.update(json.loads(path.read_text()))
         if not claims:
             continue
-        count, late = collections.Counter(), []
+        count, late = collections.defaultdict(list), []
         for clip in clips:
             made = {(claim["rule"], claim["word"]): claim for claim in claims[clip["file"]]}
             for rule, word, ok in clip["key"]:
                 if ok is None:
                     continue
-                claim = made.get(("ghunnah" if rule.startswith("ikhfa") else rule, word))
-                count[rule, bool(ok), claim is not None] += 1
+                claim = made.get((claimed_as(rule), word))
+                count[rule, bool(ok)].append((clip.get("reader", clip["file"]), claim is not None))
                 if claim and "wordsLater" in claim:
                     late.append(claim["wordsLater"])
         print(f"\n{engine}, {len(claims)} clips\n\n| Rule | Mistakes caught | Correct readings flagged |\n| --- | --- | --- |")
-        for rule in dict.fromkeys(rule for rule, _, _ in sorted(count)):
-            wrong, right = (sum(count[rule, ok, flagged] for flagged in (True, False)) for ok in (False, True))
-            print(f"| {rule} | {count[rule, False, True]} of {wrong} | {count[rule, True, True]} of {right} |")
+        for rule in sorted({rule for rule, _ in count}):
+            cells = []
+            for ok in (False, True):
+                marks = count[rule, ok]
+                rate = f" ({interval(marks)})" if marks else ""
+                cells.append(f"{sum(flagged for _, flagged in marks)} of {len(marks)}{rate}")
+            print(f"| {rule} | {cells[0]} | {cells[1]} |")
         if late:
             print("\nwords later:", sorted(collections.Counter(late).items()))
 
@@ -146,6 +238,8 @@ if __name__ == "__main__":
     command, *rest = sys.argv[1:] or [""]
     if command == "prepare":
         prepare(rest[0], Path(rest[1]))
+    elif command == "takes":
+        takes(rest[0], Path(rest[1]), rest[2:])
     elif command == "muaalem":
         muaalem(Path(rest[0]), *(int(value) for value in rest[1:3] or (0, 1)))
     elif command == "score":

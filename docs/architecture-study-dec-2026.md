@@ -132,8 +132,8 @@ For memorization mistakes on held-out learner clips, it reports that 98.3% of wa
 ## Licences
 
 - **Tilawa:** MIT for the code and current models. Keep its notices and credit Tanzil for the text. Turn off its usage reporting (`telemetry: false`).
-- **Quran Lab:** cannot power a paid feature. Avoid it if we may ever charge.
-- **Quran Muaalem:** newer package releases (0.3.0 on) use a new licence. It requires an AI notice to users, bans adverts, and requires free access for people who cannot pay. We use a pinned model revision and our own loader based on MIT code, so **do not upgrade without reading it.** Confirm the licence on our pinned revision.
+- **Quran Lab:** cannot power a paid feature. Avoid it if we may ever charge. Checked again on 23 December 2026: its licence is now NPL-1.3, which also needs approval for batch use, so we do not test with it either without written permission.
+- **Quran Muaalem:** newer package releases (0.3.0 on) use a new licence. It requires an AI notice to users, bans adverts, and requires free access for people who cannot pay. We use a pinned model revision and our own loader based on MIT code, so **do not upgrade without reading it.** Checked on 23 December 2026: the model page at our pinned revision says MIT. The model page itself moved to the new licence on 11 December, in later revisions.
 
 This is a reading of the licence texts, not legal advice.
 

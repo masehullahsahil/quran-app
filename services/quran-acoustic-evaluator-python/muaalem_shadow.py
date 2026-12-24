@@ -11,6 +11,8 @@ import numpy as np
 DEFAULT_MODEL_ID = "obadx/muaalem-model-v3_2"
 DEFAULT_MODEL_REVISION = "01a1ef9fbe40d144ef845101e89ff924aed3fef5"
 PAD_TOKEN_ID = 0
+# The model answers once for every 40 ms of sound.
+FRAME_SECONDS = 0.04
 
 
 def select_device(cuda_available: bool, require_cuda: bool) -> str:
@@ -45,6 +47,24 @@ def collapse_ctc_frames(
     return collapsed_ids, collapsed_posteriors
 
 
+def heard_sounds(
+    token_ids: Iterable[int],
+    id_to_token: dict[int, str],
+    blank_id: int = PAD_TOKEN_ID,
+) -> list[tuple[str, float, float]]:
+    """The same greedy collapse, with when each sound began and ended, in seconds."""
+    sounds: list[tuple[str, float, float]] = []
+    previous = blank_id
+    for frame, token_id in enumerate(token_ids):
+        end = (frame + 1) * FRAME_SECONDS
+        if token_id != blank_id and token_id == previous:
+            sounds[-1] = (*sounds[-1][:2], end)
+        elif token_id != blank_id:
+            sounds.append((id_to_token[token_id], frame * FRAME_SECONDS, end))
+        previous = token_id
+    return sounds
+
+
 def decode_level(
     token_ids: Iterable[int],
     posteriors: Iterable[float],
@@ -77,10 +97,12 @@ class MuaalemShadowRuntime:
         model_id: str = DEFAULT_MODEL_ID,
         revision: str = DEFAULT_MODEL_REVISION,
         require_cuda: bool = False,
+        half_precision: bool = False,
     ) -> None:
         self.model_id = model_id
         self.revision = revision
         self.require_cuda = require_cuda
+        self.half_precision = half_precision
         self.feature_extractor = None
         self.model = None
         self.device = None
@@ -110,6 +132,10 @@ class MuaalemShadowRuntime:
             select_device(torch.cuda.is_available(), self.require_cuda)
         )
         self.model.to(self.device)
+        if self.half_precision:
+            # The same pinned weights, rounded to 16 bits: about three times
+            # faster on a server processor that has AMX.
+            self.model.to(torch.bfloat16)
         vocabulary_path = Path(
             hf_hub_download(
                 self.model_id, "vocab.json", revision=self.revision
@@ -121,7 +147,7 @@ class MuaalemShadowRuntime:
             for level, tokens in raw_vocabulary.items()
         }
 
-    def analyze(self, samples: np.ndarray, sample_rate: int) -> dict[str, Any]:
+    def _logits(self, samples: np.ndarray, sample_rate: int) -> dict[str, Any]:
         if not self.ready or self.feature_extractor is None or self.device is None:
             raise RuntimeError("Muaalem shadow model is not loaded")
         import torch
@@ -130,16 +156,30 @@ class MuaalemShadowRuntime:
             samples, sampling_rate=sample_rate, return_tensors="pt"
         )
         model_inputs = {
-            key: value.to(self.device) for key, value in inputs.items()
+            key: value.to(
+                self.device,
+                self.model.dtype if value.is_floating_point() else None,
+            )
+            for key, value in inputs.items()
         }
         with torch.inference_mode():
-            outputs = self.model(**model_inputs)
+            return self.model(**model_inputs).logits
+
+    def hear(
+        self, samples: np.ndarray, sample_rate: int
+    ) -> list[tuple[str, float, float]]:
+        """The sounds alone, with their times. For following someone live."""
+        best = self._logits(samples, sample_rate)["phonemes"][0].argmax(dim=-1)
+        return heard_sounds(best.cpu().tolist(), self.vocabulary["phonemes"])
+
+    def analyze(self, samples: np.ndarray, sample_rate: int) -> dict[str, Any]:
+        import torch
 
         levels: dict[str, dict[str, Any]] = {}
-        for level, logits in outputs.logits.items():
+        for level, logits in self._logits(samples, sample_rate).items():
             if level not in self.vocabulary:
                 continue
-            probabilities = torch.softmax(logits[0], dim=-1)
+            probabilities = torch.softmax(logits[0].float(), dim=-1)
             frame_posteriors, frame_ids = probabilities.max(dim=-1)
             levels[level] = decode_level(
                 frame_ids.detach().cpu().tolist(),

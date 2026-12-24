@@ -4,6 +4,7 @@ import { tutorRouter } from "./tutorRouter";
 import { authRouter } from "./authRouter";
 import { learnerRouter } from "./learnerRouter";
 import { quranRouter } from "./quranRouter";
+import { muaalemLiveRouter } from "./muaalemLiveRouter";
 import { recitationRouter } from "./recitationRouter";
 
 /**
@@ -18,6 +19,7 @@ export const appRouter = router({
   learner: learnerRouter,
   quran: quranRouter,
   recitation: recitationRouter,
+  muaalemLive: muaalemLiveRouter,
 });
 
 export type AppRouter = typeof appRouter;

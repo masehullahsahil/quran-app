@@ -5,6 +5,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TilawaShadowPanel from "./TilawaShadowPanel";
+import type { Hear } from "./muaalemLive";
 import type { ShadowWorker } from "./shadowController";
 import { createShadowTap, type ShadowAudioSource, type ShadowTap } from "./shadowTap";
 import type { TilawaRequest, TilawaResponse } from "./tilawa.worker";
@@ -41,6 +42,7 @@ let workers: FakeWorker[];
 let microphone: ((samples: Float32Array) => void) | null;
 let detached: number;
 let attach: () => Promise<() => void>;
+let muaalem: { available: () => Promise<boolean>; hear: Hear };
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -50,6 +52,7 @@ beforeEach(() => {
   microphone = null;
   detached = 0;
   attach = () => Promise.resolve(() => { detached += 1; });
+  muaalem = { available: () => Promise.resolve(false), hear: () => Promise.reject(new Error("not asked for")) };
 });
 afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
 
@@ -60,7 +63,7 @@ const runtime = (supported = true) => ({
 });
 async function render(tutorOpen: boolean, options = runtime()) {
   await act(async () => {
-    root.render(<TilawaShadowPanel tap={tap} tutorOpen={tutorOpen} surah={1} ayah={2} arabic={AYAH} fromWord={1} runtime={options} />);
+    root.render(<TilawaShadowPanel tap={tap} tutorOpen={tutorOpen} surah={1} ayah={2} arabic={AYAH} fromWord={1} runtime={options} muaalem={muaalem} />);
   });
 }
 const text = () => container.textContent ?? "";
@@ -214,6 +217,60 @@ describe("letters and tajweed rules, for staff", () => {
     // Neither side made a word mistake, so the 16-take score does not move.
     expect(text()).toContain("Marked takes: 0 of 16");
     expect(text()).toContain("Tilawa: completed");
+  });
+
+  it("asks Muaalem only when staff tick it, and scores it on the same marked take", async () => {
+    const heard: { ended: boolean; samples: number }[] = [];
+    muaalem = {
+      available: () => Promise.resolve(true),
+      hear: async (input) => {
+        heard.push({ ended: input.ended, samples: atob(input.pcm16Base64).length / 2 });
+        return {
+          totalWords: 4, heardMs: 0, computeMs: 200, words: [{ word: 3, startMs: 0, endMs: 1 }, { word: 4, startMs: 1, endMs: 2 }],
+          answers: input.ended ? [{ rule: "shaddah", word: 3, right: false }, { rule: "shaddah", word: 4, right: true }] : [],
+        };
+      },
+    };
+    await render(false);
+    const boxes = () => container.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+    expect(boxes()).toHaveLength(1);
+    await act(async () => { boxes()[0].click(); });
+    await act(async () => { boxes()[1].click(); });
+    expect(text()).toContain("sends your recitation to our test server");
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    workers[0].say({ type: "rule-sites", turnId: "t1", sites });
+    hear(1, 1_000); // the teacher, never sent
+    expect(heard).toEqual([]);
+    await emit({ type: "turn-armed", turnId: "t1", replayMs: 0 });
+    hear(1, 600);
+    expect(heard).toHaveLength(1);
+    // The part held back before the learner's turn is only the 200 ms lead-in.
+    expect(heard[0].samples).toBeLessThan(0.85 * 16_000);
+    await change(container.querySelector("select")!, "planted");
+    await change(container.querySelector<HTMLInputElement>("input[type=number]")!, "3");
+    await change(container.querySelectorAll("select")[1], "shaddah");
+    workers[0].say(heardAll);
+    await finish();
+    const [tilawa, theirs] = Array.from(container.querySelectorAll("table"));
+    const line = (table: Element, rule: string) => Array.from(table.querySelectorAll("tr")).find((tr) => tr.textContent?.startsWith(rule))!.textContent;
+    expect(line(tilawa, "shaddah")).toBe("shaddah0 of 10 of 0none");
+    expect(line(theirs, "shaddah")).toBe("shaddah1 of 10 of 01");
+    expect(line(theirs, "heavy-light")).toContain("not asked of Muaalem");
+    expect(text()).toContain("server 0.2 s");
+  });
+
+  it("says so when Muaalem fails, and the rest of the row still appears", async () => {
+    muaalem = { available: () => Promise.resolve(true), hear: () => Promise.reject(new Error("502")) };
+    await render(false);
+    for (const box of [0, 1]) await act(async () => { container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[box].click(); });
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await finish();
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+    expect(text()).toContain("Muaalem: no answer");
   });
 
   it("shows no rules at all unless they were asked for", async () => {

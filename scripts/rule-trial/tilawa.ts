@@ -25,23 +25,29 @@ const clips = (JSON.parse(readFileSync(path.join(folder, "clips.json"), "utf8"))
 
 // The phone model, as in the panel.
 const tilawa = await createTilawa({ telemetry: false, tier: "lite", threads: 1 });
-const claims: Record<string, { rule: string; word: number; wordsLater: number }[]> = {};
+const claims: Record<string, { rule: string; word: number; wordsLater: number; at: number }[]> = {};
 for (const { file, surah, ayah } of clips) {
   const { samples, sampleRate } = await readWav(path.join(folder, file));
   const words = reference.ayahs.find((one) => one.s === surah && one.a === ayah)!.w.length;
   let turn = startShadowTurn({ surah, ayah, totalWords: words, fromWord: 1, tilawaWords: words });
   const session = tilawa.startMemorization({ surah, fromAyah: ayah, toAyah: ayah }, { pronunciation: true });
+  // Timed by how much of the recording it had been given, as a reciter would have given it.
+  let givenMs = 0;
   session.subscribe((event) => {
-    if (event.type === "position") turn = applyTilawaEvent(turn, { ...event, word: event.observed[0]?.word ?? null });
-    else if (event.type === "checker") turn = applyTilawaEvent(turn, event);
+    if (event.type === "position") turn = applyTilawaEvent(turn, { ...event, word: event.observed[0]?.word ?? null }, givenMs);
+    else if (event.type === "checker") turn = applyTilawaEvent(turn, event, givenMs);
   });
   const block = Math.round(sampleRate / 10);
-  for (let at = 0; at < samples.length; at += block) await session.pushAudio(samples.subarray(at, at + block), sampleRate);
+  for (let at = 0; at < samples.length; at += block) {
+    const samplesNow = samples.subarray(at, at + block);
+    givenMs += (samplesNow.length / sampleRate) * 1_000;
+    await session.pushAudio(samplesNow, sampleRate);
+  }
   await session.end();
   session.dispose();
   claims[file] = turn.ruleNotes
     .filter((note) => note.state === "confirmed")
-    .map(({ rule, wordIndex, wordsLater }) => ({ rule, word: wordIndex, wordsLater }));
+    .map(({ rule, wordIndex, wordsLater, atMs }) => ({ rule, word: wordIndex, wordsLater, at: atMs / 1_000 }));
 }
 writeFileSync(path.join(folder, `claims-tilawa-${part}.json`), JSON.stringify(claims));
 await tilawa.dispose();

@@ -6,6 +6,7 @@
 import type { LiveWordOmittedEvent } from "@shared/liveRecitation";
 import type { VerseFollowingResult } from "@shared/verseFollowing";
 import type { Rule, RuleNote, RuleSites } from "./ruleEvidence";
+import type { MuaalemTake } from "./muaalemLive";
 import type { ShadowMistake, ShadowTurn } from "./tilawaAdapter";
 
 export type ShadowVerdict = {
@@ -46,6 +47,8 @@ export type ShadowRow = {
     /** The word the take ended on. Null when Tilawa had lost its place, so the reciter may have gone on. */
     stoppedOn: number | null;
   } | null;
+  /** Quran Muaalem on the same take. "failed" when it was asked and could not answer for all of it. */
+  muaalem?: MuaalemTake | "failed" | null;
   /** Time spent computing over length of audio. Above 1 cannot keep up. */
   computeRatio: number | null;
   plan: TakePlan | null;
@@ -56,6 +59,13 @@ export const NO_VERDICT: ShadowVerdict = { kind: "none", wordIndex: null, mistak
 export const ruleEvidence = (turn: ShadowTurn): ShadowRow["rules"] => (turn.abstained || !turn.ruleSites ? null : {
   notes: turn.ruleNotes, sites: turn.ruleSites, fromWord: turn.fromWord, throughWord: turn.heardThroughWordIndex,
   stoppedOn: turn.recognitionState === "uncertain" ? null : turn.heardThroughWordIndex,
+});
+
+/** The same takes with Muaalem's notes in place of Tilawa's, over the same words, so the two compare. */
+export const muaalemRows = (rows: readonly ShadowRow[]): ShadowRow[] => rows.flatMap((row) => {
+  if (!row.rules || !row.muaalem || row.muaalem === "failed") return [];
+  const { notes, throughWord } = row.muaalem;
+  return [{ ...row, rules: { ...row.rules, notes, throughWord, stoppedOn: throughWord || null } }];
 });
 
 export function tilawaVerdict(turn: ShadowTurn, endedAtMs: number): ShadowVerdict {

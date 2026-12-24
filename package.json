@@ -33,7 +33,7 @@
     "benchmark:muaalem-shadow": "node --import tsx scripts/muaalem-shadow-benchmark.ts",
     "acoustic:dev": "tsx watch services/quran-acoustic-evaluator/index.ts",
     "test:acoustic": "pnpm test -- services/quran-acoustic-evaluator",
-    "test:acoustic-python": "python services/quran-acoustic-evaluator-python/test_muaalem_shadow.py",
+    "test:acoustic-python": "python -m unittest discover -s services/quran-acoustic-evaluator-python",
     "verify:acoustic-container": "bash -n services/quran-acoustic-evaluator/entrypoint.sh && node scripts/verify-acoustic-container.mjs && node scripts/verify-acoustic-bundle.mjs"
   },
   "dependencies": {

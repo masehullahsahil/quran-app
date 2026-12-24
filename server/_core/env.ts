@@ -51,4 +51,7 @@ export const ENV = {
   quranEvaluatorPrimaryCorrections:
     process.env.QURAN_EVALUATOR_PRIMARY_CORRECTIONS === "1" ||
     process.env.QURAN_EVALUATOR_PRIMARY_CORRECTIONS?.toLowerCase() === "true",
+  // Staff-only live trial of Quran Muaalem. Without both values it does not exist.
+  muaalemLiveUrl: process.env.MUAALEM_LIVE_URL ?? "",
+  muaalemLiveApiKey: process.env.MUAALEM_LIVE_API_KEY ?? "",
 };
