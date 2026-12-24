@@ -1,4 +1,6 @@
+import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -38,6 +40,17 @@ class LiveSessionsTest(unittest.TestCase):
         self.now = FORGET_AFTER_SECONDS + 1
         self.live.add("turn-0003", 5, 109, SECOND, False)
         self.assertEqual(list(self.live._turns), ["turn-0003"])
+
+    def test_a_turn_whose_phone_is_lost_is_dropped_without_anyone_else_asking(self):
+        with patch("live_sessions.FORGET_AFTER_SECONDS", 0.1):
+            live = LiveSessions(lambda _samples, _rate: [], lambda surah, ayah: WORDS)
+            live.add("turn-0001", 5, 109, SECOND, False)
+            live.add("turn-0002", 5, 109, SECOND, False)
+            self.assertEqual(len(live._turns), 2)
+            until = time.monotonic() + 5
+            while live._turns and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertEqual(len(live._turns), 0)
 
     def test_a_turn_is_dropped_even_when_the_model_fails_on_its_last_sound(self):
         def broken(_samples, _rate):

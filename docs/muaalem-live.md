@@ -106,7 +106,8 @@ until the server has somewhere to send the sound.
 
 **Privacy.** The recitation leaves the phone, so it is for adult staff who have
 ticked the box, on their own voice. It passes through our server to the worker,
-which keeps the last eight seconds in memory and drops them when the take ends.
+which keeps the last eight seconds in memory and drops them when the take ends, or
+30 seconds after losing contact.
 Nothing is written down or logged. Back come rule names, word numbers and times,
 never what was heard. Learners and children are never sent.
 
@@ -117,8 +118,11 @@ cannot hold up the tutor's. If the worker fails, the row says "no answer".
 
 - One passage of eight words, the same readers as before, and marks no teacher of
   ours has checked.
-- Long ayahs, a reciter who goes back, fast recitation, children, or a real phone.
-  In long ayahs a repeated phrase could make it lose its place.
+- A reciter who goes back, fast recitation, children, or a real phone.
+- Much about long ayahs. It kept its place through 2:255, 36:12 and the first 75
+  seconds of 24:35, read by one well-known reciter. It still flagged 8 of 269
+  judgements, 3 of them madds in 2:255. Taking that reading as correct, all 8 are
+  false.
 - Heavy and light. Muaalem hears it, but we have not wired it up or measured it.
 - "Correct text raised no flag in any of the 6,236 ayahs" checks our rules, not
   anyone's voice.

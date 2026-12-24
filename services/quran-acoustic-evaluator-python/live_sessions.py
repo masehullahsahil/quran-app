@@ -48,11 +48,33 @@ class LiveSessions:
         self._clock = clock
         self._turns: OrderedDict[str, _Turn] = OrderedDict()
         self._lock = threading.Lock()
+        self._forgetting = False
+
+    def _drop_old(self) -> None:
+        """Called with the lock held."""
+        now = self._clock()
+        for old in [key for key, turn in self._turns.items() if now - turn.touched >= FORGET_AFTER_SECONDS]:
+            del self._turns[old]
+
+    def _forget_later(self) -> None:
+        """Called with the lock held. Sound must go on time even if nobody ever asks again."""
+        if self._forgetting or not self._turns:
+            return
+        oldest = min(turn.touched for turn in self._turns.values())
+        timer = threading.Timer(max(0.01, oldest + FORGET_AFTER_SECONDS - self._clock()), self._forget)
+        timer.daemon = True
+        self._forgetting = True
+        timer.start()
+
+    def _forget(self) -> None:
+        with self._lock:
+            self._forgetting = False
+            self._drop_old()
+            self._forget_later()
 
     def _turn(self, turn_id: str, surah: int, ayah: int, from_word: int, now: float) -> _Turn:
         with self._lock:
-            for old in [key for key, turn in self._turns.items() if now - turn.touched > FORGET_AFTER_SECONDS]:
-                del self._turns[old]
+            self._drop_old()
             turn = self._turns.get(turn_id)
             if turn is None:
                 if len(self._turns) >= MAX_TURNS:
@@ -61,6 +83,7 @@ class LiveSessions:
                     LiveJudge(list(self._words(surah, ayah)), from_word=from_word - 1), now
                 )
             turn.touched = now
+            self._forget_later()
             return turn
 
     def add(self, turn_id: str, surah: int, ayah: int, samples: np.ndarray, ended: bool, from_word: int = 1) -> dict:
