@@ -8,10 +8,12 @@ from typing import Annotated
 import numpy as np
 import torch
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from transformers import AutoFeatureExtractor, Wav2Vec2Model
 
+from live_sessions import Busy, LiveSessions
 from muaalem_shadow import MuaalemShadowRuntime
+from recited_words import recited_words
 
 MODEL_NAME = os.getenv("QURAN_PHONEME_BACKBONE", "facebook/wav2vec2-xls-r-300m")
 HEAD_PATH = os.getenv("QURAN_PHONEME_HEAD")
@@ -21,11 +23,16 @@ SHADOW_MODEL_REVISION = os.getenv(
     "01a1ef9fbe40d144ef845101e89ff924aed3fef5",
 ).strip()
 API_KEY = os.getenv("QURAN_ACOUSTIC_API_KEY", "")
-REQUIRE_CUDA = os.getenv("QURAN_ACOUSTIC_REQUIRE_CUDA", "").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-}
+
+
+def enabled(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+REQUIRE_CUDA = enabled("QURAN_ACOUSTIC_REQUIRE_CUDA")
+HALF_PRECISION = enabled("QURAN_ACOUSTIC_HALF_PRECISION")
+# Staff only. Off unless asked for, and refused without a key.
+LIVE = enabled("QURAN_ACOUSTIC_LIVE")
 app = FastAPI(title="Quran phoneme embedding worker")
 feature_extractor = backbone = head = None
 shadow = (
@@ -33,10 +40,14 @@ shadow = (
         SHADOW_MODEL_ID,
         SHADOW_MODEL_REVISION,
         require_cuda=REQUIRE_CUDA,
+        half_precision=HALF_PRECISION,
     )
     if SHADOW_MODEL_ID
     else None
 )
+if LIVE and not (API_KEY and shadow is not None):
+    raise RuntimeError("Live shadow mode needs QURAN_ACOUSTIC_API_KEY and a shadow model")
+live = LiveSessions(shadow.hear, recited_words) if LIVE and shadow is not None else None
 labels: list[str] = []
 temperature = 1.0
 model_id = "unconfigured"
@@ -57,6 +68,17 @@ class Request(BaseModel):
 class ShadowRequest(BaseModel):
     pcmBase64: str
     sampleRate: int
+    evidenceOrigin: str
+
+
+class LiveRequest(BaseModel):
+    turnId: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    surah: int = Field(ge=1, le=114)
+    ayah: int = Field(ge=1, le=286)
+    fromWord: int = Field(default=1, ge=1, le=300)
+    # Only the newest sound: mono, 16 kHz, 16-bit. At most ten seconds.
+    pcm16Base64: str = Field(max_length=430_000)
+    ended: bool = False
     evidenceOrigin: str
 
 
@@ -154,3 +176,25 @@ def analyze_shadow(request: ShadowRequest) -> dict:
         "modelId": shadow.model_id,
         "levels": levels,
     }
+
+
+@app.post("/v1/shadow/live", dependencies=[Depends(authorize)])
+def follow_live(request: LiveRequest) -> dict:
+    """Staff only. Rule names and word numbers come back, never what was heard."""
+    if live is None or shadow is None or not shadow.ready:
+        raise HTTPException(503, "Live shadow mode is not configured")
+    if request.evidenceOrigin != "learner_microphone":
+        raise HTTPException(422, "Shadow analysis requires learner microphone evidence")
+    try:
+        encoded = base64.b64decode(request.pcm16Base64, validate=True)
+        samples = np.frombuffer(encoded, dtype="<i2").astype(np.float32) / 32_768
+    except ValueError as error:
+        raise HTTPException(400, "Invalid PCM encoding") from error
+    try:
+        return live.add(
+            request.turnId, request.surah, request.ayah, samples, request.ended, request.fromWord
+        )
+    except Busy as error:
+        raise HTTPException(429, "Too many people reciting at once") from error
+    except LookupError as error:
+        raise HTTPException(404, "No such ayah") from error

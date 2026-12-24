@@ -34,6 +34,11 @@ const shadow = process.env.QURAN_ACOUSTIC_SHADOW_URL
     )
   : new AbstainingAcousticShadowEvaluator();
 
+const liveUrl =
+  process.env.QURAN_ACOUSTIC_LIVE === "1" && process.env.QURAN_ACOUSTIC_SHADOW_URL
+    ? new URL("/v1/shadow/live", process.env.QURAN_ACOUSTIC_SHADOW_URL)
+    : null;
+
 const researchStore = ResearchPhonemeStore.fromEnv();
 
 const app = createApp({
@@ -46,6 +51,18 @@ const app = createApp({
         deriveShadowHealthUrl(process.env.QURAN_ACOUSTIC_SHADOW_URL),
       process.env.QURAN_ACOUSTIC_SHADOW_API_KEY
     ),
+  live: liveUrl
+    ? body =>
+        fetch(liveUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${process.env.QURAN_ACOUSTIC_SHADOW_API_KEY ?? ""}`,
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(8_000),
+        })
+    : undefined,
   research: { envEnabled: researchEnvGateEnabled(), store: researchStore },
 });
 

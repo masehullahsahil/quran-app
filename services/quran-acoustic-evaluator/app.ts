@@ -21,6 +21,8 @@ export type AppDependencies = {
     envEnabled: boolean;
     store: ResearchPhonemeStore;
   };
+  /** Staff-only live trial. Absent unless QURAN_ACOUSTIC_LIVE=1. */
+  live?: (body: unknown) => Promise<Response>;
   log?: (line: string) => void;
 };
 
@@ -72,6 +74,19 @@ export function createApp(deps: AppDependencies) {
     );
     res.json(result);
   });
+  // Passed straight on and back: this service neither reads nor logs it.
+  if (deps.live) {
+    const live = deps.live;
+    app.post("/v1/shadow/live", async (req, res) => {
+      try {
+        const answer = await live(req.body);
+        res.setHeader("cache-control", "no-store");
+        res.status(answer.status).json(await answer.json());
+      } catch {
+        res.status(502).json({ error: "worker_unavailable" });
+      }
+    });
+  }
   // Research read-back for the app-server export. Behind the bearer auth
   // above AND the env gate; indistinguishable from an unknown route when off.
   app.get("/v1/research/phonemes/:correlationId", async (req, res) => {

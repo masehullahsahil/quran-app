@@ -6,6 +6,8 @@
  * page memory, and go on reload. English because staff read it, learners do not.
  */
 import React, { useEffect, useRef, useState } from "react";
+import { muaalemServer } from "./muaalemClient";
+import { createMuaalemListener, MUAALEM_RULES } from "./muaalemLive";
 import { countQuranWords } from "./tilawaAdapter";
 import { attachPcm, shadowSupported } from "./pcmTap";
 import {
@@ -17,8 +19,8 @@ import {
   type ShadowStatus,
   type ShadowWorker,
 } from "./shadowController";
-import { RULE_COVERAGE, RULES, scoreRules, type Rule } from "./ruleEvidence";
-import { agreement, PLANNED_TAKES, scoreTakes, type ShadowRow, type ShadowVerdict, type TakePlan } from "./shadowComparison";
+import { RULE_COVERAGE, RULES, scoreRules, type Rule, type RuleNote } from "./ruleEvidence";
+import { agreement, muaalemRows, PLANNED_TAKES, scoreTakes, type ShadowRow, type ShadowVerdict, type TakePlan } from "./shadowComparison";
 import type { ShadowTap } from "./shadowTap";
 import { TILAWA_ASSET_PATH } from "./tilawaAssets";
 
@@ -32,6 +34,7 @@ export type TilawaShadowPanelProps = {
   arabic: string;
   fromWord: number;
   /** Replaced in tests. */
+  muaalem?: typeof muaalemServer;
   runtime?: { supported: boolean; createWorker: () => ShadowWorker; attachPcm: AttachPcm };
 };
 
@@ -78,11 +81,27 @@ const planText = (plan: TakePlan | null) => (!plan ? "not marked" : plan.kind ==
 /** What Tilawa claimed about letters and rules. Null when it was not asked. */
 function rulesText({ rules }: ShadowRow): string | null {
   if (!rules) return null;
-  if (!rules.notes.length) return "rules: nothing flagged";
-  return `rules: ${rules.notes.map((note) => [
+  return `rules: ${notesText(rules.notes)}`;
+}
+
+const middle = (values: readonly number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
+/** What Muaalem claimed, and how long it took to say so. */
+function muaalemText({ muaalem }: ShadowRow): string | null {
+  if (!muaalem) return null;
+  if (muaalem === "failed") return "Muaalem: no answer";
+  const times = muaalem.lateMs.length
+    ? `; answers ${seconds(middle(muaalem.lateMs))} after the word, server ${seconds(middle(muaalem.computeMs))}, round trip ${seconds(middle(muaalem.roundTripMs))}`
+    : "";
+  return `Muaalem rules: ${notesText(muaalem.notes)}${times}`;
+}
+
+function notesText(notes: readonly RuleNote[]): string {
+  if (!notes.length) return "nothing flagged";
+  return notes.map((note) => [
     `${note.rule}${note.detail ? ` ${note.detail}` : ""} word ${note.wordIndex}`,
     note.state === "uncertain" ? "not sure" : `${seconds(note.atMs)}, ${note.wordsLater} words later`,
-  ].join(" ")).join("; ")}`;
+  ].join(" ")).join("; ");
 }
 
 /** The rows as text to paste into the test sheet. Numbers only. */
@@ -94,6 +113,7 @@ export function resultsText(rows: readonly ShadowRow[]): string {
     `Tilawa: ${verdictText(row.tilawa)}`,
     row.computeRatio === null ? "load n/a" : `load ${row.computeRatio.toFixed(2)}`,
     rulesText(row),
+    muaalemText(row),
   ].filter(Boolean).join(" | ")).join("\n");
 }
 
@@ -141,25 +161,26 @@ function PlanPicker({ label, plan, rules, onChange }: {
 }
 
 /** Counts beside every rule, and no pass or fail: only qualified reviewers can set that. */
-function RuleTable({ rows }: { rows: readonly ShadowRow[] }) {
+function RuleTable({ engine, checks, rows }: { engine: string; checks: readonly Rule[]; rows: readonly ShadowRow[] }) {
   const scores = scoreRules(rows);
   return (
     <table>
-      <caption>Letters and rules: what Tilawa claimed. Not a judgement of the reciter, and never for learners.</caption>
+      <caption>Letters and rules: what {engine} claimed. Not a judgement of the reciter, and never for learners.</caption>
       <thead><tr><th>Rule</th><th>Planted, caught</th><th>Clean words flagged</th><th>Words late</th></tr></thead>
       <tbody>
         {RULES.map((rule: Rule) => {
           const score = scores[rule];
+          if (!checks.includes(rule)) return <tr key={rule}><th>{rule}</th><td colSpan={3}>not asked of {engine}</td></tr>;
           return (
             <tr key={rule}>
-              <th title={RULE_COVERAGE[rule]}>{rule}</th>
+              <th title={engine === "Tilawa" ? RULE_COVERAGE[rule] : undefined}>{rule}</th>
               <td>{score.caught} of {score.planted}{score.unsure > 0 && `, ${score.unsure} not sure`}</td>
               <td>{score.cleanFlagged} of {score.cleanWords}</td>
               <td>{score.wordsLater.length ? score.wordsLater.join(", ") : "none"}</td>
             </tr>
           );
         })}
-        <tr><th>waqf endings</th><td colSpan={3}>not checked by Tilawa</td></tr>
+        <tr><th>waqf endings</th><td colSpan={3}>not checked by {engine}</td></tr>
       </tbody>
     </table>
   );
@@ -169,10 +190,19 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
   const { tap, tutorOpen } = props;
   const [state, setState] = useState(INITIAL_SHADOW_STATE);
   const [pronunciation, setPronunciation] = useState(false);
+  const [askMuaalem, setAskMuaalem] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [muaalemAvailable, setMuaalemAvailable] = useState(false);
   const controllerRef = useRef<ShadowController | null>(null);
   const runtimeRef = useRef(props.runtime);
 
+  const askMuaalemRef = useRef(false);
+  askMuaalemRef.current = askMuaalem && pronunciation && muaalemAvailable;
+  const muaalemRef = useRef(props.muaalem ?? muaalemServer);
+  // Only once it could be used: most staff takes never ask it.
+  useEffect(() => {
+    if (pronunciation) void muaalemRef.current.available().then(setMuaalemAvailable);
+  }, [pronunciation]);
   const lessonRef = useRef<ShadowLesson | null>(null);
   lessonRef.current = props.ayah === null
     ? null
@@ -184,6 +214,7 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
       tap,
       lesson: () => lessonRef.current,
       onChange: setState,
+      muaalem: () => (askMuaalemRef.current ? createMuaalemListener(muaalemRef.current.hear) : null),
       ...runtime,
     });
     controllerRef.current = controller;
@@ -213,13 +244,20 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
           {" "}Also check letters and tajweed rules (often wrong; never for learners)
         </label>
       )}
+      {muaalemAvailable && pronunciation && (
+        <label>
+          <input type="checkbox" checked={askMuaalem} onChange={(event) => setAskMuaalem(event.target.checked)} />
+          {" "}Also ask Quran Muaalem. This sends your recitation to our test server as you recite. Adult staff only.
+        </label>
+      )}
       <PlanPicker label="Next take:" plan={state.nextPlan} rules={pronunciation} onChange={(plan) => controllerRef.current?.setNextPlan(plan)} />
       <p>
         Marked takes: {score.clean + score.planted} of {PLANNED_TAKES}. False corrections on {score.clean} clean: Tilawa {score.tilawaFalse}, tutor {score.currentFalse}.
         {" "}Caught of {score.planted} planted: Tilawa {score.tilawaCaught}, tutor {score.currentCaught}.
         {score.passes !== null && <strong>{score.passes ? " Accuracy: pass." : " Accuracy: fail."}</strong>}
       </p>
-      {state.rows.some((row) => row.rules) && <RuleTable rows={state.rows} />}
+      {state.rows.some((row) => row.rules) && <RuleTable engine="Tilawa" checks={RULES} rows={state.rows} />}
+      {state.rows.some((row) => row.muaalem) && <RuleTable engine="Muaalem" checks={MUAALEM_RULES} rows={muaalemRows(state.rows)} />}
       {state.rows.length > 0 && (
         <button
           type="button"
@@ -235,7 +273,8 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
             Tutor: {verdictText(row.current)}<br />
             Tilawa: {verdictText(row.tilawa)}{row.abstained && " (word counts differ)"}
             {row.computeRatio !== null && ` · load ${row.computeRatio.toFixed(2)}${row.computeRatio > 1 ? " (too slow for this device)" : ""}`}
-            {row.rules && <><br />{rulesText(row)}</>}<br />
+            {row.rules && <><br />{rulesText(row)}</>}
+            {row.muaalem && <><br />{muaalemText(row)}</>}<br />
             <PlanPicker label="Take was:" plan={row.plan} rules={pronunciation} onChange={(plan) => controllerRef.current?.setPlan(row.turnId, plan)} />
           </li>
         ))}

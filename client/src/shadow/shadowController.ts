@@ -19,6 +19,7 @@ import {
   type ShadowVerdict,
   type TakePlan,
 } from "./shadowComparison";
+import type { MuaalemListener, MuaalemTake } from "./muaalemLive";
 import type { ShadowAudioSource, ShadowEvent, ShadowTap } from "./shadowTap";
 import type { TilawaRequest, TilawaResponse } from "./tilawa.worker";
 
@@ -60,6 +61,8 @@ export type ShadowControllerInput = {
   supported: boolean;
   createWorker: () => ShadowWorker;
   attachPcm: AttachPcm;
+  /** Null unless staff asked for it: it sends the take to our test server. */
+  muaalem?: () => MuaalemListener | null;
   onChange: (state: ShadowState) => void;
   now?: () => number;
 };
@@ -93,6 +96,9 @@ type OpenTurn = {
   tilawa: ShadowVerdict | null;
   computeRatio: number | null;
   plan: TakePlan | null;
+  /** Undefined while it is still answering. Null when it was not asked. */
+  muaalem: MuaalemTake | "failed" | null | undefined;
+  listener: MuaalemListener | null;
 };
 
 export function createShadowController(input: ShadowControllerInput): ShadowController {
@@ -114,6 +120,8 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
 
   const post = (message: TilawaRequest, transfer?: Transferable[]) => worker?.postMessage(message, transfer);
   const sendAudio = (open: OpenTurn, samples: Float32Array) => {
+    open.listener?.audio(open.turnId, samples);
+    // Tilawa's worker takes the samples away with it, so this comes second.
     post({ type: "audio", turnId: open.turnId, samples, sampleRate: open.sampleRate }, [samples.buffer as ArrayBuffer]);
   };
 
@@ -134,7 +142,7 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
 
   /** A row appears once both sides have answered, or it is clear one will not. */
   function settle(open: OpenTurn) {
-    if (!open.closed || !open.tilawa || !open.current) return;
+    if (!open.closed || !open.tilawa || !open.current || open.muaalem === undefined) return;
     turns.delete(open.turnId);
     const row: ShadowRow = {
       turnId: open.turnId,
@@ -145,6 +153,7 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
       tilawa: open.tilawa,
       abstained: open.turn.abstained !== null,
       rules: ruleEvidence(open.turn),
+      muaalem: open.muaalem,
       computeRatio: open.computeRatio,
       plan: open.plan,
     };
@@ -164,6 +173,7 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     if (event.scope !== "ayah" || (state.status.kind !== "ready" && state.status.kind !== "loading")) return;
     const lesson = input.lesson();
     if (!lesson || !event.audio) return;
+    const listener = input.muaalem?.() ?? null;
     const open: OpenTurn = {
       turnId: event.turnId,
       turn: startTurn(lesson),
@@ -175,7 +185,10 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
       tilawa: null,
       computeRatio: null,
       plan: null,
+      listener,
+      muaalem: listener ? undefined : null,
     };
+    listener?.start(open.turnId, lesson, open.sampleRate);
     turns.set(open.turnId, open);
     for (const id of Array.from(turns.keys()).slice(0, -MAX_PENDING)) turns.delete(id);
     post({ type: "start", turnId: open.turnId, surah: lesson.surah, ayah: lesson.ayah });
@@ -236,6 +249,10 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     const finish = () => {
       open.closed = true;
       post({ type: "end", turnId });
+      void open.listener?.end(turnId).then((take) => {
+        open.muaalem = take ?? "failed";
+        if (!disposed && turns.has(turnId)) settle(open);
+      });
       settle(open);
     };
     if (stopping) void stopping.then(finish);
