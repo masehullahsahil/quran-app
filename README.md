@@ -109,6 +109,12 @@ The Quran text, translations, and reciter audio come from the public
 key and no configuration — the reader works out of the box, provided the server
 can reach that host.
 
+Quran Foundation, which runs it, now calls this keyless API deprecated, and its
+[developer terms](https://api-docs.quran.foundation/legal/developer-terms/) ask
+for the credit shown under every page of the app. They also rule out using its
+content, recitations included, to train or evaluate AI models: do not test
+speech models on this audio. Moving to the keyed API is still to be done.
+
 Set `QURAN_API_BASE_URL` only to point at a mirror, or at a local fixture server
 when `api.quran.com` is unreachable from your network. See
 [Quran content pipeline](#quran-content-pipeline) for how the data is fetched
@@ -261,6 +267,11 @@ The server keeps the same limit as a backstop for clients that skip the check.
 ---
 
 ## Quran content pipeline
+
+The reader shows one page of the printed Medina Mushaf at a time (604 pages), or
+the whole surah with **Continuous scroll** on. A page holds the printed page's
+ayahs, not its line breaks. Where pages and juz begin comes from
+[Tanzil](docs/third-party/tanzil-metadata.md), not from Quran.com.
 
 The reader covers the whole Quran — 114 surahs, 30 juz, per-ayah audio from
 three reciters — and none of it is bundled with the app. It is fetched from the

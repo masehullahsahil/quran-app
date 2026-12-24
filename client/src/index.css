@@ -222,8 +222,31 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .quran-ayah.is-selected { box-shadow: inset 0 -1px 0 rgba(174,136,70,.72); }
 .quran-ayah.is-playing { box-shadow: inset 0 -2px 0 #a97e41; }
 .verse-medallion { display: inline-grid; width: 1.48em; height: 1.48em; align-content: center; justify-content: center; margin: 0 .18em; color: #9a7137; background: #f7f0e4; border: 1px solid #bc965d; border-radius: 50%; font-family: "DM Sans", sans-serif; font-size: .38em; font-weight: 700; line-height: 1; vertical-align: middle; }
+/* One printed page at a time. */
+/* Without this a browser holds its place in the text as a new page loads, and
+   leaves the reader part-way down it. */
+.sanctuary-shell:has(.mushaf-page) { overflow-anchor: none; }
+.mushaf-header { display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; padding-bottom: 12px; color: #55645b; border-bottom: 1px solid rgba(164,158,145,.38); font-size: 13px; scroll-margin-top: 12px; }
+.mushaf-header:focus { outline: none; }
+.mushaf-header:focus-visible { outline: 2px solid #0f4a3c; outline-offset: 6px; border-radius: 4px; }
+.mushaf-header h2 { margin: 0; color: #0f4a3c; font-size: 15px; font-weight: 700; }
+.mushaf-juz { font-weight: 700; }
+.mushaf-range { grid-column: 1 / -1; margin: 0; }
+.mushaf-range bdi { display: inline-block; }
+.mushaf-turn { display: flex; justify-content: space-between; gap: 12px; max-width: 850px; margin: 14px auto; }
+.mushaf-turn button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px; color: #0f4a3c; background: #ffffff; border: 1px solid #cfc8b7; border-radius: 999px; cursor: pointer; font-size: 14px; font-weight: 700; }
+.mushaf-turn button:disabled { opacity: .4; cursor: not-allowed; }
+.mushaf-surah-name { max-width: 850px; margin: 26px auto 0; padding: 8px 16px; color: #29483e; border: 1px solid rgba(174,136,70,.6); border-radius: 8px; font-family: "Amiri Quran", serif; font-size: 1.5rem; line-height: 1.9; text-align: center; }
+.mushaf-text .basmala { margin: 20px 0 8px; }
+.mushaf-text .quran-flow { font-size: clamp(1.7rem, 2.65vw, 2.375rem); }
+/* Fainter than the current ayah, so a resting pointer never looks like a second one. */
+.mushaf-text .quran-ayah:not(.is-selected):hover { background: rgba(212,233,221,.3); }
+.reader-layout-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; cursor: pointer; }
+.source-credits { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 28px; padding-top: 14px; color: #5f6b63; border-top: 1px solid rgba(164,158,145,.38); font-size: 12px; }
+.source-credits a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .reader-footer { display: flex; justify-content: space-between; gap: 14px; margin-top: 32px; padding-top: 14px; color: #7e857c; border-top: 1px solid rgba(164,158,145,.38); font-size: 11px; }
 .reader-footer button { padding: 0; color: #0f4a3c; border: 0; background: none; cursor: pointer; font-size: inherit; font-weight: 700; }
+.controls-page { margin: 18px 0 0; color: #5f6b63; font-size: 13px; font-weight: 700; text-align: center; }
 .page-controls { padding: 20px 4px 0; color: #868e86; font-size: 11px; }
 .page-controls button, .study-pagination > button { display: inline-flex; align-items: center; gap: 6px; color: #4f6158; border: 0; background: transparent; cursor: pointer; font-size: 11px; font-weight: 700; }
 .page-controls button:disabled, .study-pagination button:disabled { opacity: .35; cursor: not-allowed; }
@@ -697,6 +720,7 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
    brand marks or the audio transport controls, whose arrows mean play, not
    forward. */
 [dir="rtl"] .page-controls svg,
+[dir="rtl"] .mushaf-turn svg,
 [dir="rtl"] .study-pagination > button svg,
 [dir="rtl"] .now-action svg,
 [dir="rtl"] .course-primary svg,
@@ -791,7 +815,7 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
   .quran-flow { font-size: 29px; line-height: 2.12; }
   .reader-footer { margin-top: 16px; }
   .reader-footer span { display: none; }
-  .reader-footer { justify-content: center; }
+  .reader-footer { flex-wrap: wrap; justify-content: center; }
   .page-controls { padding-top: 16px; }
   .page-controls span { display: none; }
   .study-layout { grid-template-columns: 1fr; min-height: 520px; padding: 20px 20px 28px; }
