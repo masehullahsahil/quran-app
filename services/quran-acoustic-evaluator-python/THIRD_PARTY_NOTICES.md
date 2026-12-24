@@ -27,3 +27,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## quran-transcript 0.6.4
+
+Installed from PyPI, not copied here. It gives the expected sounds of each ayah
+for the staff-only live trial. MIT License, Copyright (c) 2024 The Holy Quran
+Technoligies team. The Quran text inside it is from the
+[Tanzil Project](https://tanzil.net), Creative Commons Attribution 3.0.
