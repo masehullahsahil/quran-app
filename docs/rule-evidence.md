@@ -20,10 +20,13 @@ the revision pinned in this repository.
 | Qalqalah when stopping, ٱلْغُيُوبِ | 27 of 58 | 9 of 100 | 56 of 58 | 9 of 100 |
 | Shaddah | no mistakes to test | 3 of 316 | no mistakes to test | 11 of 316 |
 | Vowels | 0 of 2 | 24 of 1,253 | 2 of 2 | 24 of 1,253 |
-| Letters (makhraj) | no mistakes to test | 0 of 1,255 | no mistakes to test | 0 of 1,255 |
+| Letters (makhraj) | no mistakes to test | 0 of 1,255 | no mistakes to test | 23 of 1,255 |
 | Madd at a stop | no mistakes to test | 0 of 157 | no mistakes to test | 0 of 157 |
 
 Vowels, letters and shaddah are counted per word. Heavy/light was not scored.
+**Corrected 24 December:** Muaalem's letters first read 0 of 1,255, but the scoring
+then could not flag one. 23 comes from the [live run](muaalem-live.md) of the same
+clips. 14 of them are on the last word.
 
 **What it suggests**
 
@@ -40,7 +43,7 @@ Vowels, letters and shaddah are counted per word. Heavy/light was not scored.
 - Muaalem's own makers built this benchmark, and the key is written in the sound
   spelling their model writes. That may flatter it. Tilawa's makers use it too.
 - One passage, one word for each rule, and almost no letter, vowel, shaddah or
-  madd mistakes. The zeros for those are only about false flags.
+  madd mistakes. The figures for those are only about false flags.
 - Six readers appear under two names, so there are 152 people here, not 158.
 - 17 of the readers are 14 or younger. Far too few to say anything about children.
 - Recordings, not our phones, our room or our learners. No fast recitation.
@@ -101,9 +104,9 @@ than the clips. Working from readers, the true rates plausibly lie here (95%):
   were made in the first trial: 10 while the reader was still on that word, 53 one word later
   and 2 two words later. In the second trial, 111 flags on the marked
   words: 6, 97 and 8.
-- **Muaalem** was given each finished clip. On a four-core server without a
-  graphics card it took roughly a quarter of the clip's length. It has not been
-  tried while someone is still reciting, and it needs audio sent to a server.
+- **Muaalem** can too, from a server: about 1.4 seconds after the word ends, before
+  counting the internet. Method, cost and the staff trial:
+  [Muaalem live](muaalem-live.md).
 
 ## What Tilawa really checks
 
@@ -123,7 +126,8 @@ Read from its code, narrower than the names suggest.
 ## The staff panel
 
 Same switch, same admin check and same privacy as the
-[Tilawa shadow](tilawa-shadow.md). Only Tilawa is in the panel.
+[Tilawa shadow](tilawa-shadow.md). Muaalem can be asked too, once it has a
+[server](muaalem-live.md).
 
 1. Before starting the tutor, tick **Also check letters and tajweed rules**.
 2. Mark each take first. For a rule, choose **planted mistake**, the word number,
@@ -184,4 +188,4 @@ ffmpeg, pyarrow, soundfile, torch and transformers.
   (MIT): 46 reviewed Hafs clips have a mistake marked, but only as "letters" or
   "tajweed", never which one, and Tilawa's trackers learned from it.
   QuranMB.v2 has planted mistakes, but its licence bars commercial use.
-- Muaalem during recitation, not after it, and the cost of running it.
+- Muaalem in the staff panel, on real phones and over a real network.

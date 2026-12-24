@@ -84,6 +84,15 @@ deep-review audio minutes per highly active learner each month, with GPU cost no
 higher than $0.60 per processed audio hour. Prices are inputs rather than
 hard-coded assumptions so every deployment uses the provider's current rate.
 
+## Live shadow mode, staff only
+
+`QURAN_ACOUSTIC_LIVE=1` adds `POST /v1/shadow/live`, which follows an adult member
+of staff as they recite. It keeps the last eight seconds in memory, answers with
+rule names, word numbers and times, and never returns or logs what it heard. It
+needs a key. `QURAN_ACOUSTIC_HALF_PRECISION=1` rounds the same pinned weights to 16
+bits, about three times faster on a processor with AMX. Results, cost and set-up:
+[Muaalem live](../../docs/muaalem-live.md).
+
 ## Private GPU container
 
 The repository includes a single container that runs the Node evaluator on port

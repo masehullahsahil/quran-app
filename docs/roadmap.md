@@ -29,7 +29,7 @@ Two are already in the repository, both hidden from learners:
 
 ## What we have measured
 
-Three trials, run on recordings, not on phones.
+Four trials, run on recordings, not on phones.
 
 **1. Learner clips marked correct as a whole.** Tilawa flagged 37 of 101. The flags
 were mostly missing shaddah (14) and heavy/light (14), then ghunnah (7), qalqalah
@@ -58,11 +58,17 @@ readers of the same words, with the marks QDAT's own authors gave.
 
 Tilawa misses most of these mistakes and sometimes corrects people who were
 right. Muaalem did much better, now on two answer keys, one of them not its
-makers' own. But it ran after the clip had finished, not live, and it still
-missed about two in five missed ikhfas. Neither can be shown to learners.
+makers' own. It still missed about two in five missed ikhfas. Neither can be
+shown to learners.
 Limits of both trials: one passage, one word for each rule, the same readers, and
 no key a teacher of ours has checked. Tilawa's word trackers also learned from
 QDAT, so trial 3 is not a blind test for it.
+
+**4. Muaalem while the clip plays.** Judged live, it did as well on ghunnah and
+ikhfa as with the whole clip, but wrongly flagged more madds (7 of 82, not 1).
+Answers came about 1.4 seconds after the word, usually two words on, without
+counting the internet. It needs a server: one at about $0.18 an hour follows about
+two people. Details: [Muaalem live](muaalem-live.md).
 
 ## Rule by rule
 
@@ -106,7 +112,8 @@ needs that, because a rule can only be judged on the right letter.
 Progress and method: [rule evidence](rule-evidence.md).
 
 - Record results by rule, word and letter, for both engines. Done for Tilawa in
-  the staff panel, and for both on recordings.
+  the staff panel, and for both on recordings. Muaalem is built into the panel but
+  has no server yet.
 - Add planted-mistake takes for each rule: a short ghunnah, a light ص, a madd cut
   to two counts, a clear noon where ikhfa is due.
 - Have a qualified teacher listen to the 37 flagged clips and say which flags are
