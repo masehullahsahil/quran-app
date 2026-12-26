@@ -119,10 +119,7 @@ cannot hold up the tutor's. If the worker fails, the row says "no answer".
 - One passage of eight words, the same readers as before, and marks no teacher of
   ours has checked.
 - A reciter who goes back, fast recitation, children, or a real phone.
-- Much about long ayahs. It kept its place through 2:255, 36:12 and the first 75
-  seconds of 24:35, read by one well-known reciter. It still flagged 8 of 269
-  judgements, 3 of them madds in 2:255. Taking that reading as correct, all 8 are
-  false.
+- Long ayahs.
 - Heavy and light. Muaalem hears it, but we have not wired it up or measured it.
 - "Correct text raised no flag in any of the 6,236 ayahs" checks our rules, not
   anyone's voice.

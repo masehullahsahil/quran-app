@@ -46,6 +46,12 @@ import { ACTIVE_LETTER_AUDIO_SOURCE } from "@/lib/letterAudioSources";
 import { isRecording as isSameRecording, useLetterAudio } from "@/hooks/useLetterAudio";
 import { useLocale } from "@/contexts/LocaleContext";
 import { SurahPicker } from "@/components/SurahPicker";
+import { BASMALA, MushafPage } from "@/components/MushafPage";
+import { SourceCredits } from "@/components/SourceCredits";
+import { VerseMedallion } from "@/components/VerseMedallion";
+import { loadReaderLayout, saveReaderLayout, type ReaderLayout } from "@/lib/readerLayout";
+import { JUZ_STARTS } from "@shared/mushafPageData";
+import { juzOfAyah, PAGE_COUNT, pageOfAyah } from "@shared/mushafPages";
 import { LanguagePicker } from "@/components/LanguagePicker";
 import { AuthEntry } from "@/components/AuthEntry";
 import type { StringKey } from "@locales/index";
@@ -285,10 +291,6 @@ const stripArabic = (value: string) => value
   .replace(/[،؛؟.!,:;"'()\[\]{}]/g, "")
   .trim();
 
-function VerseMedallion({ number }: { number: number }) {
-  return <span className="verse-medallion" aria-label={`Ayah ${number}`}>{number}</span>;
-}
-
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -438,6 +440,8 @@ export default function Home() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [covered, setCovered] = useState(false);
   const [showTranslation, setShowTranslation] = useState(true);
+  const [readerLayout, setReaderLayout] = useState<ReaderLayout>(() => loadReaderLayout());
+  const surahFlowRef = useRef<HTMLDivElement | null>(null);
   // The learner's saved place, read once from localStorage. One place only.
   // `saved` below is derived from it on every render, so the Save button
   // reads "Saved" exactly when the ayah on screen is the stored one — never
@@ -671,17 +675,16 @@ export default function Home() {
   const defaultTranslationId = translationGroups[0]?.items[0]?.id ?? null;
   const activeTranslationId = translationId ?? defaultTranslationId;
 
+  const surahSource = {
+    ...(activeReciterId === null ? {} : { reciterId: activeReciterId }),
+    ...(activeTranslationId === null ? {} : { translationId: activeTranslationId }),
+  };
   const surahQuery = trpc.quran.surah.useQuery(
-    {
-      surah: surahNumber,
-      ...(activeReciterId === null ? {} : { reciterId: activeReciterId }),
-      ...(activeTranslationId === null ? {} : { translationId: activeTranslationId }),
-    },
+    { surah: surahNumber, ...surahSource },
     { enabled: quranIndex.isSuccess, staleTime: Infinity, gcTime: Infinity },
   );
 
   const surahs = quranIndex.data?.surahs ?? [];
-  const juzs = quranIndex.data?.juzs ?? [];
   const reciters = quranIndex.data?.reciters ?? [];
   const ayahs: Ayah[] = useMemo(() => surahQuery.data?.ayahs ?? [], [surahQuery.data]);
   const activeSurah = surahQuery.data?.surah ?? surahs.find((item) => item.number === surahNumber) ?? null;
@@ -713,18 +716,10 @@ export default function Home() {
   const savedSurahName = savedPlace
     ? surahs.find((item) => item.number === savedPlace.surah)?.nameSimple ?? t("reader.loading")
     : null;
-  // Juz are ordered and contiguous, so the reader's juz is the last one that
-  // starts at or before the selected ayah. This keeps the juz picker in step
-  // when a long surah is read straight through a juz boundary.
-  const currentJuz = useMemo(() => {
-    let found: number | null = null;
-    for (const juz of juzs) {
-      const startsBefore = juz.firstSurah < surahNumber
-        || (juz.firstSurah === surahNumber && juz.firstAyah <= selectedVerse);
-      if (startsBefore) found = juz.number;
-    }
-    return found;
-  }, [juzs, surahNumber, selectedVerse]);
+  // Both come from the ayah the learner is on, so the pickers, the saved place,
+  // continuous listening and the tutor all carry the page with them.
+  const currentJuz = juzOfAyah(surahNumber, selectedVerse);
+  const currentPage = pageOfAyah(surahNumber, selectedVerse);
   const expectedWords = useMemo(() => quranWords(activeVerse?.arabic ?? ""), [activeVerse]);
   const activeLevel = useMemo(() => learningLevels.find((level) => level.id === learningLevel) ?? learningLevels[0], [learningLevel]);
   // The plan's own words come from the learner's pack, keyed by level, so the
@@ -938,9 +933,28 @@ export default function Home() {
   };
 
   const selectJuz = (juzNumber: number) => {
-    const juz = juzs.find((item) => item.number === juzNumber);
-    if (juz) selectSurah(juz.firstSurah, juz.firstAyah);
+    const start = JUZ_STARTS[juzNumber - 1];
+    if (start) selectSurah(start[0], start[1]);
   };
+
+  /** An ayah tapped on a page, which may belong to the page's other surah. */
+  const selectPlace = (surah: number, ayah: number) => {
+    if (surah === surahNumber) selectVerse(ayah);
+    else selectSurah(surah, ayah);
+  };
+
+  const changeReaderLayout = (layout: ReaderLayout) => {
+    saveReaderLayout(layout);
+    setReaderLayout(layout);
+  };
+  // The whole of a long surah would otherwise open at its first ayah, far from
+  // the one the learner was reading.
+  const shownLayoutRef = useRef(readerLayout);
+  useEffect(() => {
+    if (shownLayoutRef.current === readerLayout) return;
+    shownLayoutRef.current = readerLayout;
+    if (readerLayout === "scroll") surahFlowRef.current?.querySelector(".is-selected")?.scrollIntoView({ block: "center" });
+  }, [readerLayout]);
 
   /**
    * @param options.retry the reader pressed "try again" on a failed source. The
@@ -2356,10 +2370,8 @@ export default function Home() {
             <SurahPicker surahs={surahs} value={surahNumber} onSelect={(surah) => selectSurah(surah)} />
             <label className="quran-picker">
               <span className="sr-only">{t("reader.juzLabel")}</span>
-              <select value={currentJuz ?? ""} onChange={(event) => selectJuz(Number(event.target.value))} disabled={!juzs.length}>
-                {juzs.length
-                  ? juzs.map((juz) => <option key={juz.number} value={juz.number}>{t("reader.juzNumbered", { number: juz.number })}</option>)
-                  : <option value="">{t("reader.loadingJuz")}</option>}
+              <select value={currentJuz} onChange={(event) => selectJuz(Number(event.target.value))}>
+                {JUZ_STARTS.map((_, index) => <option key={index} value={index + 1}>{t("reader.juzNumbered", { number: index + 1 })}</option>)}
               </select>
               <ChevronDown size={14} aria-hidden="true" />
             </label>
@@ -2425,10 +2437,16 @@ export default function Home() {
         <section className={`manuscript-stage stage-${view}`} aria-live="polite">
           <div className="manuscript-light" aria-hidden="true" /><div className="manuscript-frame" />
           {view === "read" && <div className="reader-layout">
-            <div className="manuscript-meta"><span className="meta-surah"><b lang="ar" dir="rtl">{activeSurah?.nameArabic ?? ""}</b> {surahLabel}</span><span>{activeSurah ? `${t("reader.ayahCount", { count: activeSurah.versesCount })} · ${t(activeSurah.revelationPlace === "makkah" ? "reader.makki" : "reader.madani")}` : "—"}</span><span>{currentJuz ? t("reader.juzNumbered", { number: currentJuz }) : "—"}</span></div>
-            {contentPending || contentError ? contentFallback : <>
-              {activeSurah?.bismillahPre && <div className="basmala" lang="ar" dir="rtl">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</div>}
-              <div className="quran-flow" dir="rtl" lang="ar" aria-label={t("reader.versesLabel", { surah: surahLabel })}>{ayahs.map((verse) => <button key={verse.verseKey} type="button" className={`quran-ayah ${selectedVerse === verse.number ? "is-selected" : ""} ${isPlaying && selectedVerse === verse.number ? "is-playing" : ""}`} onClick={() => selectVerse(verse.number)} aria-pressed={selectedVerse === verse.number}>{verse.arabic} <VerseMedallion number={verse.number} /></button>)}</div>
+            {readerLayout === "scroll" && <div className="manuscript-meta"><span className="meta-surah"><b lang="ar" dir="rtl">{activeSurah?.nameArabic ?? ""}</b> {surahLabel}</span><span>{activeSurah ? `${t("reader.ayahCount", { count: activeSurah.versesCount })} · ${t(activeSurah.revelationPlace === "makkah" ? "reader.makki" : "reader.madani")}` : "—"}</span><span>{t("reader.juzNumbered", { number: currentJuz })}</span></div>}
+            {/* A page loads each of its surahs itself, so turning to one that is
+                not here yet must not take the page away. */}
+            {(readerLayout === "page" ? quranIndex.isPending || quranIndex.error : contentPending || contentError) ? contentFallback : <>
+              {readerLayout === "page"
+                ? <MushafPage page={currentPage} surahs={surahs} source={surahSource} selected={{ surah: surahNumber, ayah: activeVerse?.number ?? selectedVerse }} isPlaying={isPlaying} onSelect={selectPlace} />
+                : <>
+                  {activeSurah?.bismillahPre && <div className="basmala" lang="ar" dir="rtl">{BASMALA}</div>}
+                  <div ref={surahFlowRef} className="quran-flow" dir="rtl" lang="ar" aria-label={t("reader.versesLabel", { surah: surahLabel })}>{ayahs.map((verse) => <button key={verse.verseKey} type="button" className={`quran-ayah ${selectedVerse === verse.number ? "is-selected" : ""} ${isPlaying && selectedVerse === verse.number ? "is-playing" : ""}`} onClick={() => selectVerse(verse.number)} aria-pressed={selectedVerse === verse.number}>{verse.arabic} <VerseMedallion number={verse.number} /></button>)}</div>
+                </>}
 
               {/* Listening runs forward from the selected ayah: Next hands over to
                   the following one, and with continuous listening on, the end of
@@ -2445,7 +2463,7 @@ export default function Home() {
                   retry, which reloads the element before trying again. */}
               {audioUnavailable && <p className="playback-warning" role="status"><AlertCircle size={14} /> {audioUnavailableMessage}{audioLoadFailed && <button type="button" className="playback-retry" onClick={retryReciterAudio}><RotateCcw size={13} aria-hidden="true" /> {t("content.retry")}</button>}</p>}
             </>}
-            <div className="reader-footer"><span>{t("reader.footerHint")}</span><button type="button" onClick={() => setShowTranslation((current) => !current)}>{t(showTranslation ? "reader.hideMeaning" : "reader.showMeaning")}</button></div>
+            <div className="reader-footer"><span>{t("reader.footerHint")}</span><label className="reader-layout-toggle"><input type="checkbox" checked={readerLayout === "scroll"} onChange={(event) => changeReaderLayout(event.target.checked ? "scroll" : "page")} /> {t("reader.continuousScroll")}</label><button type="button" onClick={() => setShowTranslation((current) => !current)}>{t(showTranslation ? "reader.hideMeaning" : "reader.showMeaning")}</button></div>
           </div>}
 
           {view === "learn" && <div className="learning-layout">
@@ -2722,6 +2740,9 @@ export default function Home() {
 
           {view === "memorise" && (!activeVerse ? contentFallback : <div className="memory-layout"><div className="memory-topline"><span className="eyebrow">{t("memorise.eyebrow")}</span><span>{t("memorise.place", { number: activeVerse.number, total: ayahs.length })}</span></div><div className="memory-review-panel"><div><span className="eyebrow">{t("memory.practiceNext")}</span><strong>{reviewSummary.nextRecommended ? t("memory.nextIs", { surah: reviewSummary.nextRecommended.surah, ayah: reviewSummary.nextRecommended.ayah }) : t("memory.startNew")}</strong></div><small>{t("memory.overview", { due: reviewSummary.dueToday.length, weak: reviewSummary.weakAyat.length, strong: reviewSummary.strongOrMasteredCount })}</small></div><p className="memory-prompt">{t("memorise.prompt")}</p><div className={`memory-verse ${covered ? "is-covered" : ""}`} lang="ar" dir="rtl">{covered ? <span className="covered-copy">{t("memorise.covered")}</span> : activeVerse.arabic}</div><p className="memory-meaning">{showTranslation ? activeVerse.translation ?? "" : t("memorise.meaningHidden")}</p><div className="memory-actions"><button type="button" className="quiet-action" onClick={() => setCovered((current) => !current)}>{covered ? <BookOpen size={17} /> : <Sparkles size={17} />}{t(covered ? "memorise.reveal" : "memorise.cover")}</button><button type="button" className="quiet-action" onClick={() => setShowTranslation((current) => !current)}><RotateCcw size={17} /> {t("memorise.toggleMeaning")}</button><button type="button" className="quiet-action" onClick={() => setView("study")}><Mic size={17} /> {t("memorise.practise")}</button></div><div className="memory-steps">{ayahs.map((verse) => <button type="button" key={verse.verseKey} onClick={() => selectVerse(verse.number)} className={selectedVerse === verse.number ? "step is-active" : "step"} aria-label={t("memorise.practiseAyah", { number: verse.number })}><span>{verse.number}</span></button>)}</div></div>)}
         </section>
+        {/* The reader heads its own page. Elsewhere this says which printed page the
+            ayah is on, and changes when the tutor crosses onto the next one. */}
+        {(view === "study" || view === "memorise") && <p className="controls-page">{t("reader.pageNumber", { page: currentPage, total: PAGE_COUNT })} · {t("reader.juzNumbered", { number: currentJuz })}</p>}
         <div className="page-controls"><button type="button" className="surah-beginning" onClick={goToSurahBeginning} disabled={!previousVerse}><RotateCcw size={16} /> {t("reader.surahBeginning")}</button><button type="button" onClick={() => moveVerse(-1)} disabled={!previousVerse}><ArrowLeft size={16} /> {t("reader.previousAyah")}</button><span>{surahLabel} · {activeVerse?.number ?? "—"}/{ayahs.length || "—"}</span><button type="button" onClick={() => moveVerse(1)} disabled={!nextVerse}>{t("reader.nextAyah")} <ArrowRight size={16} /></button></div>
         {TilawaShadowPanel && shadowTap && <Suspense fallback={null}><TilawaShadowPanel
           tap={shadowTap}
@@ -2731,6 +2752,7 @@ export default function Home() {
           arabic={activeVerse?.arabic ?? ""}
           fromWord={position.expectedWordIndex}
         /></Suspense>}
+        <SourceCredits />
       </main>
 
       {panelOpen && <div className="panel-backdrop" aria-hidden="true" onClick={closePanel} />}
