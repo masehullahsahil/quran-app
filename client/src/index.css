@@ -94,6 +94,10 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .desk-header, .chapter-intro, .page-controls { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .desk-header { flex-wrap: wrap; margin-bottom: 44px; }
 .crumbs, .header-tools { display: flex; align-items: center; gap: 11px; }
+/* The tools are wider than the space they get on phones, tablets and small
+   laptops, and the shell clips whatever does not wrap. */
+.header-tools { flex-wrap: wrap; min-width: 0; }
+.header-tools > * { flex: none; }
 .crumb-separator { color: #b0aea6; }
 .chapter-picker { display: flex; align-items: center; gap: 3px; padding: 0; color: #4b5952; border: 0; background: transparent; cursor: pointer; font-size: 12px; font-weight: 600; }
 
@@ -787,12 +791,16 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
   .reading-desk { padding: 20px 16px; }
   .desk-header { flex-wrap: wrap; gap: 8px; margin-bottom: 32px; }
   .crumbs { flex-wrap: wrap; gap: 6px; }
-  .quran-picker { max-width: 100%; padding: 5px 7px; }
-  .quran-picker select { max-width: 140px; }
+  .header-tools { width: 100%; gap: 8px; }
+  /* Search and settings do nothing yet, and a phone has no room to spare. */
+  .header-tools .icon-button { display: none; }
+  .quran-picker { max-width: 100%; padding: 0 10px; }
+  .quran-picker select { max-width: 140px; min-height: 42px; }
   .reciter-picker select { max-width: 116px; }
   .language-picker select { max-width: 74px; }
   .translation-picker select { max-width: 84px; }
-  .surah-trigger { max-width: 150px; }
+  .surah-trigger { max-width: 150px; min-height: 44px; }
+  .panel-toggle, .auth-signin, .auth-signout { min-height: 44px; }
   .surah-arabic { font-size: 17px; }
   .reader-playback { gap: 8px; margin-top: 20px; padding: 12px; }
   .playback-place { display: none; }

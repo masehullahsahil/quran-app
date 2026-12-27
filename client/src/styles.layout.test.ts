@@ -47,6 +47,12 @@ describe("no known horizontal-overflow patterns", () => {
     expect(mobileBlock()).toMatch(/\.now-word\s*\{[^}]*word-break:\s*break-word/);
   });
 
+  it("wraps the header tools, so sign-in and the side panel are never clipped", () => {
+    // The shell hides what runs past its edge. On one line, these did.
+    expect(css).toMatch(/\.header-tools\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(css).not.toMatch(/\.header-tools\s*\{[^}]*flex-wrap:\s*nowrap/);
+  });
+
   it("scrolls the twelve-level rail inside itself on narrow screens", () => {
     const rail = mobileBlock().match(/\.course-levels\s*\{([^}]*)\}/)?.[1] ?? "";
 
