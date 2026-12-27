@@ -1586,9 +1586,15 @@ describe("the last word is missing, and the learner comes back for it", () => {
     await until(listening);
     giveSilentMicrophones(4);
     await restart();
-    for (let tries = 0; tries < 6; tries += 1) { await pump(3_000, QUIET); await settle(8); }
+    for (let tries = 0; tries < 6 && !controlButton("handsfree.resume"); tries += 1) {
+      const given = tracks.length;
+      await pump(3_000, QUIET);
+      // Each request but the first waits a moment, in real time.
+      await until(() => tracks.length > given || Boolean(controlButton("handsfree.resume")), 1_500);
+    }
     expect(await until(() => Boolean(controlButton("handsfree.resume")))).toBe(true);
     expect(listening()).toBe(false);
+    expect(container.textContent).toContain(en.strings["handsfree.micSilent"]);
     // The press asks for the microphone afresh, and this one works.
     await click(controlButton("handsfree.resume"));
     expect(await until(listening, 6_000)).toBe(true);
