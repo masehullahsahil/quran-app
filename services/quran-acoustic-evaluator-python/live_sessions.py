@@ -86,6 +86,11 @@ class LiveSessions:
             self._forget_later()
             return turn
 
+    def drop(self, turn_id: str) -> None:
+        """The reciter withdrew: the sound goes now, and nothing more is worked out from it."""
+        with self._lock:
+            self._turns.pop(turn_id, None)
+
     def add(self, turn_id: str, surah: int, ayah: int, samples: np.ndarray, ended: bool, from_word: int = 1) -> dict:
         """Takes the newest sound and answers for any words it settled."""
         turn = self._turn(turn_id, surah, ayah, from_word, self._clock())

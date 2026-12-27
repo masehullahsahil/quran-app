@@ -41,6 +41,8 @@ export const muaalemLiveRouter = router({
     fromWord: z.number().int().min(1).max(300),
     pcm16Base64: z.string().max(MAX_AUDIO_CHARS),
     ended: z.boolean(),
+    /** Staff withdrew the take: forget it unheard. */
+    dropped: z.boolean().optional(),
   })).mutation(async ({ input }): Promise<MuaalemLiveAnswer> => {
     if (!configured()) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Muaalem live is not configured." });
     try {

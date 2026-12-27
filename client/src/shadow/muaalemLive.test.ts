@@ -71,9 +71,9 @@ describe("asking Muaalem while someone recites", () => {
 describe("staff withdrawing a take", () => {
   const settle = () => new Promise((resolve) => { setTimeout(resolve); });
 
-  it("sends no more sound, only word that the take is over", async () => {
+  it("sends no more sound, only word to forget the take unheard", async () => {
     let release = () => {};
-    const { asked, listener } = setup((input) => (input.ended ? nothing : new Promise((resolve) => { release = () => resolve(nothing); })));
+    const { asked, listener } = setup((input) => (input.dropped ? nothing : new Promise((resolve) => { release = () => resolve(nothing); })));
     listener.start("turn-0001", AT, 16_000);
     listener.audio("turn-0001", second());
     listener.audio("turn-0001", second()); // waiting behind the first
@@ -82,7 +82,7 @@ describe("staff withdrawing a take", () => {
     release();
     await settle();
     expect(asked).toHaveLength(2);
-    expect(asked[1].ended).toBe(true);
+    expect(asked[1]).toMatchObject({ dropped: true, ended: false });
     expect(samplesIn(asked[1])).toBe(0);
     expect(await listener.end("turn-0001")).toBeNull();
     expect(asked).toHaveLength(2);
@@ -103,7 +103,8 @@ describe("staff withdrawing a take", () => {
       for (let i = 1; i < 6; i += 1) { releases[i]?.(); await settle(); }
       expect(await take).toBeNull();
       expect(asked.slice(before).map(samplesIn).every((samples) => samples === 0)).toBe(true);
-      expect(asked.filter((input) => input.ended)).toHaveLength(1);
+      // The last request had gone, or the server was told to forget it. Never both.
+      expect(asked.filter((input) => input.ended || input.dropped)).toHaveLength(1);
     }
   });
 

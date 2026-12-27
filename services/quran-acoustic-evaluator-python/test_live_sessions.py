@@ -60,6 +60,15 @@ class LiveSessionsTest(unittest.TestCase):
             live.add("turn-0001", 5, 109, SECOND, True)
         self.assertEqual(len(live._turns), 0)
 
+    def test_a_withdrawn_turn_is_dropped_without_being_listened_to_again(self):
+        self.live.add("turn-0001", 5, 109, SECOND, False)
+        self.live.add("turn-0002", 5, 109, SECOND, False)
+        listened = len(self.asked)
+        self.live.drop("turn-0001")
+        self.live.drop("turn-never-seen")
+        self.assertEqual(len(self.asked), listened)
+        self.assertEqual(list(self.live._turns), ["turn-0002"])
+
     def test_one_reciter_too_many_is_refused_and_the_rest_carry_on(self):
         for turn in range(MAX_TURNS):
             self.live.add(f"turn-000{turn}", 5, 109, SECOND, False)

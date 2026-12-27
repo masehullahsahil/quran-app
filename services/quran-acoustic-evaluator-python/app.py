@@ -79,6 +79,8 @@ class LiveRequest(BaseModel):
     # Only the newest sound: mono, 16 kHz, 16-bit. At most ten seconds.
     pcm16Base64: str = Field(max_length=430_000)
     ended: bool = False
+    # The reciter withdrew the take: forget it without listening to it again.
+    dropped: bool = False
     evidenceOrigin: str
 
 
@@ -185,6 +187,9 @@ def follow_live(request: LiveRequest) -> dict:
         raise HTTPException(503, "Live shadow mode is not configured")
     if request.evidenceOrigin != "learner_microphone":
         raise HTTPException(422, "Shadow analysis requires learner microphone evidence")
+    if request.dropped:
+        live.drop(request.turnId)
+        return {"totalWords": 0, "answers": [], "words": [], "heardMs": 0, "computeMs": 0}
     try:
         encoded = base64.b64decode(request.pcm16Base64, validate=True)
         samples = np.frombuffer(encoded, dtype="<i2").astype(np.float32) / 32_768

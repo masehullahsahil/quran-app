@@ -262,11 +262,11 @@ describe("letters and tajweed rules, for staff", () => {
   });
 
   it("stops sending the take being recited when staff untick Muaalem", async () => {
-    const heard: { turnId: string; ended: boolean; samples: number }[] = [];
+    const heard: { turnId: string; ended: boolean; dropped?: boolean; samples: number }[] = [];
     muaalem = {
       available: () => Promise.resolve(true),
       hear: async (input) => {
-        heard.push({ turnId: input.turnId, ended: input.ended, samples: atob(input.pcm16Base64).length / 2 });
+        heard.push({ turnId: input.turnId, ended: input.ended, dropped: input.dropped, samples: atob(input.pcm16Base64).length / 2 });
         return { totalWords: 4, heardMs: 0, computeMs: 1, words: [], answers: [] };
       },
     };
@@ -284,7 +284,7 @@ describe("letters and tajweed rules, for staff", () => {
     await act(async () => { boxes()[0].click(); });
     hear(1, 2_000);
     await finish();
-    expect(heard.slice(1)).toEqual([{ turnId: "t1", ended: true, samples: 0 }]);
+    expect(heard.slice(1)).toEqual([{ turnId: "t1", ended: false, dropped: true, samples: 0 }]);
     // The comparison that stays on the phone carries on.
     expect(workers[0].heardSamples().length).toBe(tilawaHad + 2_000);
     expect(container.querySelectorAll("li")).toHaveLength(1);

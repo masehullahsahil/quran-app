@@ -9,7 +9,7 @@
 import type { Rule, RuleNote } from "./ruleEvidence";
 import { createResampler, MODEL_RATE, toBase64, type Resampler } from "./resample";
 
-export type HearInput = { turnId: string; surah: number; ayah: number; fromWord: number; pcm16Base64: string; ended: boolean };
+export type HearInput = { turnId: string; surah: number; ayah: number; fromWord: number; pcm16Base64: string; ended: boolean; dropped?: boolean };
 export type HearAnswer = {
   totalWords: number;
   answers: { rule: string; word: number; right: boolean | null }[];
@@ -35,7 +35,7 @@ export type MuaalemListener = {
   audio: (turnId: string, samples: Float32Array) => void;
   /** Null when it could not answer for the whole take. */
   end: (turnId: string) => Promise<MuaalemTake | null>;
-  /** Staff withdrew the take. Nothing more of it is sent, and the server is told to let go of it. */
+  /** Staff withdrew the take. Nothing more of it is sent, and the server is told to forget it unheard. */
   stop: () => void;
 };
 
@@ -146,10 +146,17 @@ export function createMuaalemListener(hear: Hear, now: () => number = () => perf
     });
   }
 
+  /** Unlike an ending, the server does not listen to what it has once more. */
+  async function drop(turnId: string, { surah, ayah, fromWord }: Turn) {
+    try {
+      await hear({ turnId, surah, ayah, fromWord, pcm16Base64: "", ended: false, dropped: true });
+    } catch { /* It lets go of a silent take by itself. */ }
+  }
+
   async function finish(turnId: string, turn: Turn) {
     while (turn.busy) await turn.busy;
-    do await send(turnId, turn, true);
-    while (turn.stopped ? !turn.ended : !turn.failed && turn.waiting.length);
+    if (!turn.stopped) do await send(turnId, turn, true); while (!turn.failed && turn.waiting.length);
+    if (turn.stopped && turn.asked && !turn.ended) await drop(turnId, turn);
   }
 
   return {
@@ -187,8 +194,8 @@ export function createMuaalemListener(hear: Hear, now: () => number = () => perf
       turn.failed = true;
       turn.stopped = true;
       turn.waiting = [];
-      // If it was ending, its end is already on the way. If nothing was sent, there is nothing to drop.
-      if (turns.delete(turnId) && turn.asked) void finish(turnId, turn);
+      // If it was ending, that is already being finished.
+      if (turns.delete(turnId)) void finish(turnId, turn);
     },
   };
 }
