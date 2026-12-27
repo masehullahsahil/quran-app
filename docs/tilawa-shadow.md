@@ -74,7 +74,8 @@ server.
    the hands-free tutor.
 3. Open **Tilawa shadow** at the bottom of the page and wait for "Ready".
 4. Before each take choose **clean**, or **planted mistake** and the word number.
-   Then recite. Marking it first keeps the score honest.
+   Then recite. Marking it first keeps the score honest. A planted take without
+   its word number is not scored; you can add the number to its row afterwards.
 5. After the takes press **Copy results** and paste them into the test notes.
    Add the phone model by hand.
 
@@ -82,8 +83,8 @@ server.
 
 - 16 marked takes, clean and planted.
 - No false correction from Tilawa on a clean take.
-- At least as many planted mistakes caught as the tutor caught. Naming a
-  different word does not count.
+- At least one planted mistake caught, and at least as many as the tutor caught.
+  Naming a different word does not count.
 - Smooth on one iPhone and one mid-range Android: no stutter in the lesson, no
   lost microphone, and "load" under 1. Only a person can judge this.
 
