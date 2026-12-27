@@ -1,9 +1,18 @@
-import { COOKIE_NAME, OAUTH_STATE_COOKIE, SESSION_MAX_AGE_MS, decodeOAuthState } from "@shared/const";
+import { COOKIE_NAME, SESSION_MAX_AGE_MS } from "@shared/const";
 import { parse as parseCookieHeader } from "cookie";
 import type { Express, Request, Response } from "express";
 import * as db from "../db";
 import { getSessionCookieOptions } from "./cookies";
 import { ENV } from "./env";
+import {
+  OAUTH_STATE_MAX_AGE_MS,
+  createOAuthState,
+  getCanonicalOrigin,
+  getOAuthStateCookie,
+  getRelayUrl,
+  getRequestOrigin,
+  readOAuthState,
+} from "./oauthState";
 import { sessionService } from "./sdk";
 
 function getQueryParam(req: Request, key: string): string | undefined {
@@ -11,13 +20,9 @@ function getQueryParam(req: Request, key: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/**
- * The OAuth redirect URI. Uses PUBLIC_APP_URL when set (production), falling
- * back to the request's own origin (local dev / preview).
- */
+/** The callback address registered with Google. Login and token exchange must agree on it. */
 function getRedirectUri(req: Request): string {
-  const base = ENV.publicAppUrl || `${req.protocol}://${req.get("host")}`;
-  return `${base.replace(/\/$/, "")}/api/oauth/callback`;
+  return `${getCanonicalOrigin(req)}/api/oauth/callback`;
 }
 
 /**
@@ -84,21 +89,37 @@ export function validateGoogleIdTokenClaims(
 
 export function registerOAuthRoutes(app: Express) {
   /**
-   * Start the Google OAuth login. The client sets the one-time state cookie
-   * (via startLogin) and navigates here; we build the Google authorization
-   * URL with the server-held client ID and redirect.
+   * Start the Google OAuth login. The server makes the one-time `state` and its
+   * cookie here, so no login can reach Google without them.
    */
   app.get("/api/oauth/login", (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
     const clientId = ENV.googleClientId;
-    if (!clientId) {
+    if (!clientId || !ENV.googleClientSecret) {
       res.status(500).json({ error: "Google OAuth is not configured" });
       return;
     }
-    const redirectUri = getRedirectUri(req);
-    const state = getQueryParam(req, "state") ?? "";
+
+    // Production answers on several addresses, but Google only returns to one.
+    // Start there, so the cookie is on the host that Google comes back to.
+    // `canonical` allows one hop only, in case that address redirects here.
+    const canonicalOrigin = getCanonicalOrigin(req);
+    if (
+      ENV.vercelEnv === "production" &&
+      canonicalOrigin !== getRequestOrigin(req) &&
+      req.query.canonical === undefined
+    ) {
+      res.redirect(302, `${canonicalOrigin}/api/oauth/login?canonical=1`);
+      return;
+    }
+
+    const { state, nonce } = createOAuthState(getRequestOrigin(req));
+    const cookie = getOAuthStateCookie(req);
+    res.cookie(cookie.name, nonce, { ...cookie.options, maxAge: OAUTH_STATE_MAX_AGE_MS });
+
     const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
     url.searchParams.set("client_id", clientId);
-    url.searchParams.set("redirect_uri", redirectUri);
+    url.searchParams.set("redirect_uri", getRedirectUri(req));
     url.searchParams.set("response_type", "code");
     url.searchParams.set("scope", "openid email profile");
     url.searchParams.set("state", state);
@@ -108,24 +129,41 @@ export function registerOAuthRoutes(app: Express) {
   });
 
   app.get("/api/oauth/callback", async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
     const code = getQueryParam(req, "code");
-    const state = getQueryParam(req, "state");
+    const rawState = getQueryParam(req, "state");
+    const state = rawState ? readOAuthState(rawState) : null;
 
-    if (!code || !state) {
+    // A login that began on a Preview is finished there: that is where its
+    // cookie is. The Preview repeats every check below.
+    const relayUrl = state ? getRelayUrl(req, state) : null;
+    if (relayUrl) {
+      res.redirect(302, relayUrl);
+      return;
+    }
+
+    // The learner pressed Cancel at Google. Signing in is optional, so that is
+    // a way back to the app, not an error page.
+    if (!code && getQueryParam(req, "error") === "access_denied") {
+      res.redirect(302, "/");
+      return;
+    }
+
+    if (!code || !rawState) {
       res.status(400).json({ error: "code and state are required" });
       return;
     }
 
-    // CSRF guard: the nonce in `state` must match the one-time cookie that
-    // startLogin set in the browser that began this login. An attacker can
-    // forge `state`, but cannot plant this cookie in the victim's browser.
-    const { nonce } = decodeOAuthState(state);
-    const expectedNonce = parseCookieHeader(req.headers.cookie ?? "")[OAUTH_STATE_COOKIE];
-    if (!nonce || nonce !== expectedNonce) {
+    // CSRF guard: the nonce in `state` must match the one-time cookie set in
+    // the browser that began this login. An attacker can obtain a signed
+    // `state`, but cannot plant its cookie in the victim's browser.
+    const cookie = getOAuthStateCookie(req);
+    const expectedNonce = parseCookieHeader(req.headers.cookie ?? "")[cookie.name];
+    if (!state || state.nonce !== expectedNonce) {
       res.status(403).json({ error: "invalid oauth state" });
       return;
     }
-    res.clearCookie(OAUTH_STATE_COOKIE, { path: "/", secure: true, sameSite: "lax" });
+    res.clearCookie(cookie.name, cookie.options);
 
     const clientId = ENV.googleClientId;
     const clientSecret = ENV.googleClientSecret;
@@ -168,15 +206,24 @@ export function registerOAuthRoutes(app: Express) {
       }
       const { sub: googleSub, email, name } = identity;
 
+      const openId = `google:${googleSub}`;
       await db.upsertUser({
-        openId: `google:${googleSub}`,
+        openId,
         name: name || null,
         email: email ?? null,
         loginMethod: "google",
         lastSignedIn: new Date(),
       });
 
-      const sessionToken = await sessionService.createSessionToken(`google:${googleSub}`, {
+      // Without a database the write above does nothing, and the learner would
+      // land back on the page still signed out with no reason given.
+      if (!(await db.getUserByOpenId(openId))) {
+        console.error("[OAuth] Account was not saved; is DATABASE_URL set for this deployment?");
+        res.status(503).json({ error: "accounts are unavailable" });
+        return;
+      }
+
+      const sessionToken = await sessionService.createSessionToken(openId, {
         name: name || "",
         expiresInMs: SESSION_MAX_AGE_MS,
       });
