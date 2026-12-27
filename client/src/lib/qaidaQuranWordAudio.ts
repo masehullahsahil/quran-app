@@ -15,7 +15,7 @@
 import type { QaidaArabicText } from "@shared/qaidaExercises";
 import type { SurahContent } from "@shared/quran";
 import { findWordAudio, type WordAudioReference } from "./wordAudio";
-import { sameQuranWord } from "./quranWordMatch";
+import { quranWords, sameQuranWord } from "./quranWordMatch";
 
 /** The surah and ayah a quoted Quran word names, or null if it names none. */
 export function quranWordLocation(subject: QaidaArabicText | undefined): { surah: number; ayah: number } | null {
@@ -37,7 +37,7 @@ export function qaidaQuranWordAudio(
   const ayah = content.ayahs.find((entry) => entry.number === location.ayah);
   if (!ayah) return null;
 
-  const ayahWords = ayah.arabic.split(/\s+/).filter(Boolean);
+  const ayahWords = quranWords(ayah.arabic);
   // The first word in the ayah that is this word. A word repeated within one
   // ayah sounds the same each time, so the first occurrence is the right file.
   const position = ayahWords.findIndex((word) => sameQuranWord(word, subject.arabic)) + 1;
