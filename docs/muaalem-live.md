@@ -107,7 +107,8 @@ until the server has somewhere to send the sound.
 **Privacy.** The recitation leaves the phone, so it is for adult staff who have
 ticked the box, on their own voice. It passes through our server to the worker,
 which keeps the last eight seconds in memory and drops them when the take ends, or
-30 seconds after losing contact.
+30 seconds after losing contact. Unticking the box stops the take being recited:
+nothing more of it is sent, and the worker is told to drop what it has.
 Nothing is written down or logged. Back come rule names, word numbers and times,
 never what was heard. Learners and children are never sent.
 

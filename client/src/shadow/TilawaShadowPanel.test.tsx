@@ -261,6 +261,36 @@ describe("letters and tajweed rules, for staff", () => {
     expect(text()).toContain("server 0.2 s");
   });
 
+  it("stops sending the take being recited when staff untick Muaalem", async () => {
+    const heard: { turnId: string; ended: boolean; samples: number }[] = [];
+    muaalem = {
+      available: () => Promise.resolve(true),
+      hear: async (input) => {
+        heard.push({ turnId: input.turnId, ended: input.ended, samples: atob(input.pcm16Base64).length / 2 });
+        return { totalWords: 4, heardMs: 0, computeMs: 1, words: [], answers: [] };
+      },
+    };
+    await render(false);
+    const boxes = () => container.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+    for (const box of [0, 1]) await act(async () => { boxes()[box].click(); });
+    await render(true);
+    workers[0].say(ready());
+    await opened();
+    await emit({ type: "turn-armed", turnId: "t1", replayMs: 0 });
+    hear(1, 600);
+    expect(heard).toHaveLength(1);
+    const tilawaHad = workers[0].heardSamples().length;
+
+    await act(async () => { boxes()[0].click(); });
+    hear(1, 2_000);
+    await finish();
+    expect(heard.slice(1)).toEqual([{ turnId: "t1", ended: true, samples: 0 }]);
+    // The comparison that stays on the phone carries on.
+    expect(workers[0].heardSamples().length).toBe(tilawaHad + 2_000);
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+    expect(text()).toContain("Muaalem: no answer");
+  });
+
   it("says so when Muaalem fails, and the rest of the row still appears", async () => {
     muaalem = { available: () => Promise.resolve(true), hear: () => Promise.reject(new Error("502")) };
     await render(false);

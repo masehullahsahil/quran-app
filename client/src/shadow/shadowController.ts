@@ -72,6 +72,8 @@ export type ShadowController = {
   /** What the next take will be. Said before reciting, and used once. */
   setNextPlan: (plan: TakePlan | null) => void;
   setPlan: (turnId: string, plan: TakePlan | null) => void;
+  /** Staff no longer want Muaalem to hear them, the take being recited included. */
+  stopMuaalem: () => void;
   dispose: () => void;
 };
 
@@ -328,6 +330,15 @@ export function createShadowController(input: ShadowControllerInput): ShadowCont
     },
     setPlan(turnId, plan) {
       update({ rows: state.rows.map((row) => (row.turnId === turnId ? { ...row, plan } : row)) });
+    },
+    stopMuaalem() {
+      for (const open of Array.from(turns.values())) {
+        if (!open.listener) continue;
+        open.listener.stop();
+        open.listener = null;
+        open.muaalem ??= "failed";
+        settle(open);
+      }
     },
     dispose() {
       disposed = true;

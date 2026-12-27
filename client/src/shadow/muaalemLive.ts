@@ -35,6 +35,8 @@ export type MuaalemListener = {
   audio: (turnId: string, samples: Float32Array) => void;
   /** Null when it could not answer for the whole take. */
   end: (turnId: string) => Promise<MuaalemTake | null>;
+  /** Staff withdrew the take. Nothing more of it is sent, and the server is told to let go of it. */
+  stop: () => void;
 };
 
 /** Its names for our rules. A madd some ways of reciting allow short is left out: it is not a mistake. */
@@ -67,11 +69,18 @@ type Turn = {
   beganAt: number;
   busy: Promise<void> | null;
   failed: boolean;
+  stopped: boolean;
+  /** Something of it has gone to the server. */
+  asked: boolean;
+  /** The server has been told the take is over. */
+  ended: boolean;
   take: MuaalemTake;
 };
 
 export function createMuaalemListener(hear: Hear, now: () => number = () => performance.now()): MuaalemListener {
   const turns = new Map<string, Turn>();
+  /** Still known after it ends, while the last of it is being sent. */
+  let latest: { turnId: string; turn: Turn } | null = null;
 
   const waitingSamples = (turn: Turn) => turn.waiting.reduce((sum, block) => sum + block.length, 0);
 
@@ -89,10 +98,12 @@ export function createMuaalemListener(hear: Hear, now: () => number = () => perf
   async function send(turnId: string, turn: Turn, ending: boolean): Promise<void> {
     const blocks = takeWaiting(turn);
     const askedAt = now();
+    turn.asked = true;
+    turn.ended = ending && !turn.waiting.length;
     try {
       const answer = await hear({
         turnId, surah: turn.surah, ayah: turn.ayah, fromWord: turn.fromWord,
-        pcm16Base64: toBase64(blocks), ended: ending && !turn.waiting.length,
+        pcm16Base64: toBase64(blocks), ended: turn.ended,
       });
       const at = now();
       // It numbers this ayah's words differently, so its answers would be about other words.
@@ -135,14 +146,22 @@ export function createMuaalemListener(hear: Hear, now: () => number = () => perf
     });
   }
 
+  async function finish(turnId: string, turn: Turn) {
+    while (turn.busy) await turn.busy;
+    do await send(turnId, turn, true);
+    while (turn.stopped ? !turn.ended : !turn.failed && turn.waiting.length);
+  }
+
   return {
     start(turnId, { surah, ayah, totalWords, fromWord }, sampleRate) {
       turns.clear();
-      turns.set(turnId, {
+      const turn: Turn = {
         surah, ayah, totalWords, fromWord,
-        resampler: createResampler(sampleRate), waiting: [], sentMs: 0, beganAt: Infinity, busy: null, failed: false,
+        resampler: createResampler(sampleRate), waiting: [], sentMs: 0, beganAt: Infinity, busy: null, failed: false, stopped: false, asked: false, ended: false,
         take: { notes: [], throughWord: 0, lateMs: [], roundTripMs: [], computeMs: [] },
-      });
+      };
+      turns.set(turnId, turn);
+      latest = { turnId, turn };
     },
     audio(turnId, samples) {
       const turn = turns.get(turnId);
@@ -158,9 +177,18 @@ export function createMuaalemListener(hear: Hear, now: () => number = () => perf
       const turn = turns.get(turnId);
       if (!turn) return null;
       turns.delete(turnId);
-      while (turn.busy) await turn.busy;
-      do await send(turnId, turn, true); while (!turn.failed && turn.waiting.length);
+      await finish(turnId, turn);
       return turn.failed ? null : turn.take;
+    },
+    stop() {
+      if (!latest) return;
+      const { turnId, turn } = latest;
+      latest = null;
+      turn.failed = true;
+      turn.stopped = true;
+      turn.waiting = [];
+      // If it was ending, its end is already on the way. If nothing was sent, there is nothing to drop.
+      if (turns.delete(turnId) && turn.asked) void finish(turnId, turn);
     },
   };
 }
