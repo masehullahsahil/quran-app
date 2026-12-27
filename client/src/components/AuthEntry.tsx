@@ -18,9 +18,8 @@
  * `_core/hooks/useAuth.ts`: the mutation clears the server cookie, and the
  * finally block clears the mirrored Preview token and the cached identity.
  *
- * `startLogin` is called only from the click handler, never during render:
- * it mints a one-time nonce and writes the state cookie, so a render-phase
- * call would desync it from an in-flight login's `state` (see const.ts).
+ * `startLogin` is called only from the click handler, never during render: it
+ * leaves the page (see const.ts).
  */
 // See LanguagePicker.tsx: the default React import is what lets this render
 // in a test under the classic JSX transform.
@@ -35,6 +34,12 @@ export type AuthEntryUser = {
   name: string | null;
   email: string | null;
 } | null | undefined;
+
+/** What to call the signed-in learner, and the letter that stands for them. */
+export function accountLabel(user: AuthEntryUser): { name: string; initial: string } {
+  const name = user?.name?.trim() || user?.email?.trim() || "";
+  return { name, initial: name.charAt(0).toUpperCase() };
+}
 
 export function AuthEntry({ user, isLoading }: { user: AuthEntryUser; isLoading: boolean }) {
   const { t } = useLocale();
@@ -82,8 +87,7 @@ export function AuthEntry({ user, isLoading }: { user: AuthEntryUser; isLoading:
     );
   }
 
-  const displayName = user.name?.trim() || user.email?.trim() || "";
-  const initial = displayName.charAt(0).toUpperCase();
+  const { name: displayName, initial } = accountLabel(user);
 
   return (
     <span className="auth-entry auth-identity">

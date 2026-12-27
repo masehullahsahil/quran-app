@@ -1,29 +1,10 @@
-import { OAUTH_STATE_COOKIE, encodeOAuthState } from "@shared/const";
-
 export { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 
-// Start the Google OAuth login. Call this from an event handler or effect at the
-// moment you want to navigate, e.g. `onClick={() => startLogin()}`.
+// Start the Google sign-in. Call this from an event handler or effect: it leaves
+// the page at once.
 //
-// It has SIDE EFFECTS — it mints a one-time nonce, writes the __Host- state
-// cookie, and navigates immediately — so the cookie nonce always matches the
-// `state` it sends. Do NOT call it during render (no `href={startLogin()}` /
-// `loginUrl={...}`): each call overwrites the cookie, so a stray render-phase
-// call would desync it from an in-flight login and the callback would reject it
-// with "invalid oauth state". It returns void by design, so there is no URL to
-// stash across renders.
-//
-// The Google client ID stays server-side: we navigate to /api/oauth/login,
-// which builds the Google authorization URL and redirects.
+// The server does the rest. /api/oauth/login makes the one-time `state`, sets
+// its cookie, and redirects to Google; see server/_core/oauthState.ts.
 export const startLogin = () => {
-  const redirectUri = `${window.location.origin}/api/oauth/callback`;
-
-  const nonce = crypto.randomUUID();
-  document.cookie = `${OAUTH_STATE_COOKIE}=${nonce}; Path=/; Max-Age=600; SameSite=Lax; Secure`;
-  const state = encodeOAuthState({ redirectUri, nonce });
-
-  const url = new URL("/api/oauth/login", window.location.origin);
-  url.searchParams.set("state", state);
-
-  window.location.href = url.toString();
+  window.location.href = "/api/oauth/login";
 };

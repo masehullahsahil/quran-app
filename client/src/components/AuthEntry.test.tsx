@@ -8,9 +8,9 @@
  * the Home page itself carried no auth UI at all — a signed-out visitor could
  * browse forever and never be offered a way in. These tests pin the entry
  * point that closes that gap: it renders when signed out, it starts the login
- * only on a click (never on render, which would desync the OAuth state
- * cookie), it shows who is signed in with a way out, and while the session is
- * still being checked it shows neither state.
+ * only on a click (never on render, which would leave the page), it shows who
+ * is signed in with a way out, and while the session is still being checked it
+ * shows neither state.
  */
 // The default import is what the test transform needs: it compiles JSX to
 // `React.createElement` (tsconfig sets `jsx: "preserve"`).

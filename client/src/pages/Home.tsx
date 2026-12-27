@@ -20,7 +20,6 @@ import {
   Library,
   ListMusic,
   Mic,
-  MoreHorizontal,
   Pause,
   Play,
   RotateCcw,
@@ -53,7 +52,7 @@ import { loadReaderLayout, saveReaderLayout, type ReaderLayout } from "@/lib/rea
 import { JUZ_STARTS } from "@shared/mushafPageData";
 import { juzOfAyah, PAGE_COUNT, pageOfAyah } from "@shared/mushafPages";
 import { LanguagePicker } from "@/components/LanguagePicker";
-import { AuthEntry } from "@/components/AuthEntry";
+import { AuthEntry, accountLabel } from "@/components/AuthEntry";
 import type { StringKey } from "@locales/index";
 import type { Ayah, Translation } from "@shared/quran";
 import { MAX_AUDIO_BYTES, formatMegabytes, isRecordingTooLarge, recordingSizeCheckpoint } from "@shared/recording";
@@ -617,6 +616,7 @@ export default function Home() {
   const isCheckingRecitation = evaluateRecitation.isPending || evaluateWithTutor.isPending;
   const ingestRecitationChunk = trpc.recitation.ingestChunk.useMutation();
   const me = trpc.auth.me.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const account = accountLabel(me.data);
   // Staff only, page memory only. See TranscriptDiagnostics.
   const transcriptDiagnosticsOn = transcriptDiagnosticsAllowed(import.meta.env.VITE_RECITATION_DIAGNOSTICS, me.data?.role);
   const transcriptDiagnostics = useTranscriptDiagnostics(
@@ -2359,7 +2359,8 @@ export default function Home() {
           {navigation.map((item) => { const Icon = item.icon; return <button key={item.key} className={`rail-item ${item.active ? "is-active" : ""}`} type="button"><Icon size={17} strokeWidth={1.8} /><span>{t(item.key)}</span></button>; })}
         </nav>
         <div className="rail-practice"><div className="practice-orbit" aria-hidden="true"><span>8</span><small>{t("nav.minutesShort")}</small></div><div><p>{t("nav.practiceTitle")}</p><span>{t("nav.practiceCopy")}</span></div></div>
-        <button type="button" className="rail-account"><span className="avatar">S</span><span><strong>Sahil</strong><small>{t("app.tagline")}</small></span><MoreHorizontal size={18} /></button>
+        {/* The same account the header shows, and nothing when signed out. */}
+        {account.name && <div className="rail-account"><span className="avatar" aria-hidden="true">{account.initial}</span><span><strong>{account.name}</strong><small>{t("app.tagline")}</small></span></div>}
       </aside>
 
       <main className="reading-desk">
