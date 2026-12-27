@@ -1176,8 +1176,10 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .qaida-arabic { font-family: "Qaida IndoPak", "Amiri Quran", serif; word-spacing: 0.3em; }
 .quran-uthmani { font-family: "Amiri Quran", serif; }
 
-/* Staff only; see client/src/shadow. Clear of the phone's bottom dock. */
-.tilawa-shadow { position: relative; margin: 16px; padding: 10px 12px; border: 1px dashed #c8cbc4; background: #fff; color: #222; font-size: 13px; }
+/* Staff only; see client/src/shadow. */
+/* The room below lets it scroll clear of the phone-test box, which floats over the
+   bottom of every Preview, and of the dock. */
+.tilawa-shadow { position: relative; margin: 16px 16px 180px; padding: 10px 12px; border: 1px dashed #c8cbc4; background: #fff; color: #222; font-size: 13px; }
 .tilawa-shadow summary { cursor: pointer; min-height: 32px; }
 .tilawa-shadow p { margin: 6px 0; }
 .tilawa-shadow ol { padding: 0; margin: 8px 0 0; list-style: none; }
@@ -1186,4 +1188,3 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .tilawa-shadow table { width: 100%; margin: 8px 0; border-collapse: collapse; }
 .tilawa-shadow caption { text-align: left; }
 .tilawa-shadow th, .tilawa-shadow td { padding: 4px 8px 4px 0; border-top: 1px solid #e3e5e0; text-align: left; font-weight: 400; }
-@media (max-width: 760px) { .tilawa-shadow { margin-bottom: 96px; } }

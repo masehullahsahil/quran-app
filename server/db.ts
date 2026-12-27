@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { InsertUser, memorizationAttempts, qaidaLessonCompletions, qaidaProgress, users } from "../drizzle/schema";
 import type { MemorizationAttempt } from "../shared/memorization";
 import { FIRST_LESSON_ID, QAIDA_LESSONS } from "../shared/qaidaCurriculum";
-import { ENV } from './_core/env';
+import { isOwner } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -57,7 +57,7 @@ export async function upsertUser(user: InsertUser): Promise<void> {
     if (user.role !== undefined) {
       values.role = user.role;
       updateSet.role = user.role;
-    } else if (user.openId === ENV.ownerOpenId) {
+    } else if (isOwner(user.openId)) {
       values.role = 'admin';
       updateSet.role = 'admin';
     }

@@ -28,7 +28,7 @@ vi.mock("@/lib/trpc", () => {
 });
 vi.mock("@/shadow/TilawaShadowPanel", () => {
   seen.panelLoads += 1;
-  return { default: () => <div className="tilawa-shadow" /> };
+  return { default: () => <div className="the-panel" /> };
 });
 vi.mock("@/hooks/useContinuousTutorAudio", async (original) => {
   const real = await original<typeof import("@/hooks/useContinuousTutorAudio")>();
@@ -44,15 +44,23 @@ vi.mock("@/hooks/useContinuousTutorAudio", async (original) => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 const admin = { id: 1, role: "admin" };
-it.each([
+const learner = { id: 2, role: "user", openId: "google:2" };
+it.each<[string, string | undefined, { id: number; role: string } | null, boolean, string?]>([
   ["the build did not ask for it", undefined, admin, false],
   ["the flag is not exactly 1", "true", admin, false],
-  ["the learner is not staff", "1", { id: 2, role: "user" }, false],
+  ["the learner is not staff", "1", learner, false],
   ["nobody is signed in", "1", null, false],
+  // A Preview says what is missing. Everywhere else it stays quiet.
+  ["a Preview was built without it", undefined, admin, false, "built without it"],
+  ["a Preview has it but the account is not staff", "1", learner, false, "google:2"],
+  // Last: the stand-in panel is loaded once per file, so only the cases before
+  // these can show that it was not loaded at all.
   ["the build asked and an admin is signed in", "1", admin, true],
-])("when %s", async (_name, flag, user, shown) => {
+  ["a Preview has it and an admin is signed in", "1", admin, true, ""],
+])("when %s", async (_name, flag, user, shown, previewSays) => {
   vi.resetModules();
   vi.stubEnv("VITE_TILAWA_SHADOW", flag);
+  vi.stubEnv("VITE_PREVIEW_DIAGNOSTICS", previewSays === undefined ? "" : "1");
   Object.assign(seen, { user, captures: [], panelLoads: 0 });
   window.HTMLElement.prototype.scrollIntoView = () => {};
   const { default: Home } = await import("./Home");
@@ -62,8 +70,11 @@ it.each([
   await act(async () => { root.render(<LocaleProvider><Home /></LocaleProvider>); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
 
-  expect(container.querySelector(".tilawa-shadow") !== null).toBe(shown);
-  expect(seen.panelLoads).toBe(shown ? 1 : 0);
+  expect(container.querySelector(".the-panel") !== null).toBe(shown);
+  const line = container.querySelector(".tilawa-shadow");
+  if (previewSays) expect(line?.textContent).toContain(previewSays);
+  else expect(line).toBeNull();
+  if (!shown) expect(seen.panelLoads).toBe(0);
   expect(seen.captures.length).toBeGreaterThan(0);
   expect(seen.captures.every((tap) => (tap !== undefined) === shown)).toBe(true);
   await act(async () => { root.unmount(); });

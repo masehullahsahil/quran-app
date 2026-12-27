@@ -19,6 +19,10 @@ any of it runs:
 1. the build was made with `VITE_TILAWA_SHADOW=1` (Preview only), and
 2. the server says the signed-in person is an admin.
 
+On a Preview, when either is missing, a line where the panel would be says which.
+Production says nothing. The transcript diagnostics box is not a sign that you are
+an admin: a Preview shows it to everyone.
+
 Without the flag the build contains no Tilawa code, model or worker. With the
 flag but without an admin, nothing is downloaded and the capture hook is not
 given a listener.
@@ -71,7 +75,9 @@ server.
 1. In Vercel set `VITE_TILAWA_SHADOW=1` for **Preview only**, and redeploy. It is
    read at build time.
 2. Open the preview signed in as an admin, go to Study, open an ayah and start
-   the hands-free tutor.
+   the hands-free tutor. The admin is the account whose ID is in `OWNER_OPEN_ID`:
+   sign in with it once, copy the ID shown at the bottom of the page, set it for
+   **Preview**, redeploy and reload. An email address does not work there.
 3. Open **Tilawa shadow** at the bottom of the page and wait for "Ready".
 4. Before each take choose **clean**, or **planted mistake** and the word number.
    Then recite. Marking it first keeps the score honest.

@@ -23,7 +23,7 @@ import type { Request } from "express";
 import { SignJWT, jwtVerify } from "jose";
 import type { User } from "../../drizzle/schema";
 import * as db from "../db";
-import { ENV } from "./env";
+import { ENV, isOwner } from "./env";
 
 // Utility function
 const isNonEmptyString = (value: unknown): value is string =>
@@ -162,7 +162,9 @@ class SessionService {
       lastSignedIn: signedInAt,
     });
 
-    return user;
+    // `user` was read before that write, which is where the owner becomes an
+    // admin. Without this their first page after a redeploy says they are not.
+    return isOwner(user.openId) ? { ...user, role: "admin" } : user;
   }
 }
 
