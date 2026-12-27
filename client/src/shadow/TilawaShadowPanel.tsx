@@ -246,7 +246,10 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
       )}
       {muaalemAvailable && pronunciation && (
         <label>
-          <input type="checkbox" checked={askMuaalem} onChange={(event) => setAskMuaalem(event.target.checked)} />
+          <input type="checkbox" checked={askMuaalem} onChange={(event) => {
+            setAskMuaalem(event.target.checked);
+            if (!event.target.checked) controllerRef.current?.stopMuaalem();
+          }} />
           {" "}Also ask Quran Muaalem. This sends your recitation to our test server as you recite. Adult staff only.
         </label>
       )}

@@ -50,6 +50,12 @@ describe("the staff-only live trial of Muaalem", () => {
     expect(JSON.parse(request.body)).toEqual({ ...input, evidenceOrigin: "learner_microphone" });
   });
 
+  it("tells the worker when staff withdraw the take", async () => {
+    reply.mockResolvedValue(Response.json({ totalWords: 0, answers: [], words: [], heardMs: 0, computeMs: 0 }));
+    await as("admin").hear({ ...input, pcm16Base64: "", dropped: true });
+    expect(JSON.parse(reply.mock.calls[0][1].body)).toMatchObject({ turnId: input.turnId, pcm16Base64: "", ended: false, dropped: true });
+  });
+
   it("refuses an answer that could carry a heard sound, and says no more than that it failed", async () => {
     for (const bad of [
       () => Promise.resolve(Response.json({ ...answer, answers: [{ rule: "ءَںںںتَ", word: 13, right: false }] })),

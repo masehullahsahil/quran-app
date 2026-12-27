@@ -68,6 +68,56 @@ describe("asking Muaalem while someone recites", () => {
   });
 });
 
+describe("staff withdrawing a take", () => {
+  const settle = () => new Promise((resolve) => { setTimeout(resolve); });
+
+  it("sends no more sound, only word to forget the take unheard", async () => {
+    let release = () => {};
+    const { asked, listener } = setup((input) => (input.dropped ? nothing : new Promise((resolve) => { release = () => resolve(nothing); })));
+    listener.start("turn-0001", AT, 16_000);
+    listener.audio("turn-0001", second());
+    listener.audio("turn-0001", second()); // waiting behind the first
+    listener.stop();
+    listener.audio("turn-0001", second());
+    release();
+    await settle();
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toMatchObject({ dropped: true, ended: false });
+    expect(samplesIn(asked[1])).toBe(0);
+    expect(await listener.end("turn-0001")).toBeNull();
+    expect(asked).toHaveLength(2);
+  });
+
+  it("holds when the take has ended and its last sound is still being sent", async () => {
+    for (const seconds of [1, 25]) {
+      const releases: (() => void)[] = [];
+      const { asked, listener } = setup(() => new Promise((resolve) => { releases.push(() => resolve(nothing)); }));
+      listener.start("turn-0001", AT, 16_000);
+      listener.audio("turn-0001", second());
+      for (let i = 0; i < seconds; i += 1) listener.audio("turn-0001", second());
+      const take = listener.end("turn-0001");
+      releases[0]();
+      await settle();
+      const before = asked.length;
+      listener.stop();
+      for (let i = 1; i < 6; i += 1) { releases[i]?.(); await settle(); }
+      expect(await take).toBeNull();
+      expect(asked.slice(before).map(samplesIn).every((samples) => samples === 0)).toBe(true);
+      // The last request had gone, or the server was told to forget it. Never both.
+      expect(asked.filter((input) => input.ended || input.dropped)).toHaveLength(1);
+    }
+  });
+
+  it("asks nothing at all when nothing had been sent", async () => {
+    const { asked, listener } = setup();
+    listener.start("turn-0001", AT, 16_000);
+    listener.audio("turn-0001", new Float32Array(4_000));
+    listener.stop();
+    await settle();
+    expect(asked).toEqual([]);
+  });
+});
+
 describe("turning microphone sound into what the model wants", () => {
   const tone = (hz: number, rate: number) => Float32Array.from({ length: rate }, (_, i) => 0.5 * Math.sin((2 * Math.PI * hz * i) / rate));
   const loudness = (samples: Int16Array) => Math.sqrt(samples.reduce((sum, one) => sum + (one / 32_767) ** 2, 0) / samples.length);
