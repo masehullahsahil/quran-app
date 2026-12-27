@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateFocusedWordTranscript } from "./focusedWordEvaluation";
 import { createLiveQuranTracker, updateLiveQuranTracker } from "./liveRecitationTracker";
 import { assessRecitationTranscript, isSameArabicWord } from "./recitation";
+import { createVerseFollowingPosition, followRecitation } from "@shared/verseFollowing";
 
 describe("Uthmani and standard spellings of the same word", () => {
   it.each([
@@ -147,5 +148,50 @@ describe("the aligner with Uthmani text", () => {
     expect(evaluateFocusedWordTranscript(target, "الزكاة").recognition).toBe("not-recognised");
     const vocative = { ...target, expectedArabic: "يَـٰٓأَيُّهَا", canonicalArabic: "يَـٰٓأَيُّهَا" };
     expect(evaluateFocusedWordTranscript(vocative, "يا أيها").recognition).toBe("recognised");
+  });
+});
+
+/* Phone takes, 26 Dec: 2:1 is recited as letter names, came back as ألف لام ميم, and never matched. */
+describe("the letters that open some surahs", () => {
+  const heard = (expected: string, transcript: string) => assessRecitationTranscript(expected, transcript);
+  const OPENINGS: [string, string][] = [
+    ["الٓمٓ", "ألف لام ميم"], ["الٓمٓصٓ", "ألف لام ميم صاد"], ["الٓر", "ألف لام را"], ["الٓمٓر", "ألف لام ميم راء"],
+    ["كٓهيعٓصٓ", "كاف ها يا عين صاد"], ["طه", "طا ها"], ["طسٓمٓ", "طا سين ميم"], ["طسٓ", "طاء سين"], ["يسٓ", "ياسين"],
+    ["صٓ", "صاد"], ["حمٓ", "حا ميم"], ["عٓسٓقٓ", "عين سين قاف"], ["قٓ", "قاف"], ["نٓ", "نون"],
+  ];
+
+  it.each(OPENINGS)("hears %s said as its letter names", (opening, names) => {
+    expect(heard(opening, names)).toMatchObject({ score: 100, corrections: [] });
+    expect(isSameArabicWord(opening, names)).toBe(true);
+    const target = { surah: 2, ayah: 1, targetWordIndex: 1, expectedArabic: opening, canonicalArabic: opening };
+    expect(evaluateFocusedWordTranscript(target, names).recognition).toBe("recognised");
+  });
+
+  it("still takes the written form, and completes 2:1 from either", () => {
+    for (const transcript of ["الم", "ألف لام ميم", "الف لام ميم."]) {
+      const result = followRecitation({
+        position: createVerseFollowingPosition(2, 1), totalAyahs: 286, alignment: heard("الٓمٓ", transcript),
+      });
+      expect(result.reason, transcript).toBe("ayah_completed");
+    }
+  });
+
+  it("needs every letter, in order, and no other", () => {
+    for (const transcript of ["ألف لام", "ألف ميم لام", "ألف لام را", "لام ميم", "ألف لام نون ميم"]) {
+      expect(heard("الٓمٓ", transcript).matchedCount, transcript).toBe(0);
+      expect(isSameArabicWord("الٓمٓ", transcript), transcript).toBe(false);
+    }
+  });
+
+  it("keeps the words after it in their places", () => {
+    const result = heard("الٓر تِلْكَ ءَايَـٰتُ ٱلْكِتَـٰبِ ٱلْحَكِيمِ", "ألف لام را تلك آيات الحكيم");
+    expect(result.extraWords).toEqual([]);
+    expect(result.expectedWords.map((word) => word.status)).toEqual(["matched", "matched", "matched", "missing", "matched"]);
+  });
+
+  it("gives letter names to no ordinary word: أَلَمْ is not الٓمٓ", () => {
+    expect(heard("أَلَمْ تَرَ", "ألف لام ميم ترى").matchedCount).toBe(0);
+    expect(isSameArabicWord("أَلَمْ", "ألف لام ميم")).toBe(false);
+    expect(isSameArabicWord("مِن", "ميم نون")).toBe(false);
   });
 });

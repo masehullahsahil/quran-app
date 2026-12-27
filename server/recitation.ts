@@ -1,6 +1,6 @@
 import { resemblesArabicWord } from "@shared/verseFollowing";
 import type { CoachTextRef } from "./coachLocale";
-import { detachedParticleOf, needsBothLams, standardSpellingsOf } from "./uthmaniSpelling";
+import { detachedParticleOf, needsBothLams, openingLetterNamesOf, standardSpellingsOf } from "./uthmaniSpelling";
 
 export type WordStatus = "matched" | "review" | "missing" | "extra";
 
@@ -89,6 +89,8 @@ type SpelledWord = {
   /** Its own letters, when they count only if heard in the Uthmani script too. */
   uthmaniOnly: string | null;
   particle: string | null;
+  /** The names of its letters, folded, for an opening such as الٓمٓ. */
+  letterNames: readonly (readonly string[])[] | null;
 };
 type HeardWord = { folded: string; uthmani: boolean };
 
@@ -99,6 +101,7 @@ function spelledWord(word: string): SpelledWord {
     spellings: new Set(own ? [...(uthmaniOnly ? [] : [own]), ...standardSpellingsOf(word)] : []),
     uthmaniOnly,
     particle: detachedParticleOf(word),
+    letterNames: openingLetterNamesOf(word),
   };
 }
 
@@ -114,6 +117,24 @@ function matchesJoined(expected: SpelledWord, first: HeardWord, second: HeardWor
 }
 
 /**
+ * How many heard words, from `at`, spell this opening out by its letters: three
+ * for الٓمٓ heard as ألف لام ميم. 0 unless every letter is there, in order, and
+ * nothing else is. The names may come joined (ياسين).
+ */
+function letterNamesHeard({ letterNames }: SpelledWord, heard: readonly HeardWord[], at: number): number {
+  if (!letterNames) return 0;
+  let said = "";
+  for (let count = 1; count <= letterNames.length && at + count <= heard.length; count += 1) {
+    said += heard[at + count - 1].folded;
+    const rest = letterNames.reduce<string[]>((left, names) => left.flatMap((text) => (
+      names.filter((name) => text.startsWith(name)).map((name) => text.slice(name.length))
+    )), [said]);
+    if (rest.includes("")) return count;
+  }
+  return 0;
+}
+
+/**
  * Whether two written words are the same word, allowing for the Uthmani and
  * standard spellings of it, including a detached يا. Text only: harakat are
  * ignored on both sides, so a mistake in a short vowel alone is outside what
@@ -121,7 +142,9 @@ function matchesJoined(expected: SpelledWord, first: HeardWord, second: HeardWor
  */
 export function isSameArabicWord(expected: string, heard: string): boolean {
   const word = spelledWord(expected);
-  const [first, second, ...rest] = tokenizeArabic(heard).map(heardWord);
+  const said = tokenizeArabic(heard).map(heardWord);
+  if (said.length && letterNamesHeard(word, said, 0) === said.length) return true;
+  const [first, second, ...rest] = said;
   if (!first || rest.length) return false;
   return second ? matchesJoined(word, first, second) : matchesWord(word, first);
 }
@@ -133,8 +156,11 @@ type AlignmentCost = {
   likenesses: number;
 };
 
-/** `joined`: a particle the expected word joins on, heard as its own word (يا أيها). */
-type AlignmentStep = "matched" | "joined" | "review" | "missing" | "extra";
+/**
+ * `joined`: a particle the expected word joins on, heard as its own word (يا أيها).
+ * `letters`: an opening heard as the names of its letters (ألف لام ميم).
+ */
+type AlignmentStep = "matched" | "joined" | "letters" | "review" | "missing" | "extra";
 
 function isBetterAlignment(candidate: AlignmentCost, current: AlignmentCost): boolean {
   if (candidate.edits !== current.edits) return candidate.edits < current.edits;
@@ -196,6 +222,12 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
         candidates.push({ step: "joined", cost: { ...next, matches: next.matches + 1 } });
       }
 
+      const letters = expectedIndex < expectedWords.length ? letterNamesHeard(spelled[expectedIndex], heardSpelled, heardIndex) : 0;
+      if (letters) {
+        const next = costs[expectedIndex + 1][heardIndex + letters];
+        candidates.push({ step: "letters", cost: { ...next, matches: next.matches + 1 } });
+      }
+
       if (expectedIndex < expectedWords.length) {
         const next = costs[expectedIndex + 1][heardIndex];
         candidates.push({ step: "missing", cost: { ...next, edits: next.edits + 1 } });
@@ -231,15 +263,16 @@ export function assessRecitationTranscript(expectedArabic: string, transcript: s
       continue;
     }
 
-    if (step === "joined") {
+    if (step === "joined" || step === "letters") {
+      const count = step === "joined" ? 2 : letterNamesHeard(spelled[expectedIndex], heardSpelled, heardIndex);
       assessment.push({
         expected: expectedWords[expectedIndex],
-        heard: `${heardWords[heardIndex]} ${heardWords[heardIndex + 1]}`,
+        heard: heardWords.slice(heardIndex, heardIndex + count).join(" "),
         status: "matched",
         wordIndex: expectedIndex + 1,
       });
       expectedIndex += 1;
-      heardIndex += 2;
+      heardIndex += count;
       continue;
     }
 
