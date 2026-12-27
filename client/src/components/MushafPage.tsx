@@ -10,6 +10,7 @@ import React, { useEffect, useRef } from "react";
 import { AlertCircle, ArrowLeft, ArrowRight, RotateCcw } from "lucide-react";
 import { VerseMedallion } from "@/components/VerseMedallion";
 import { useLocale } from "@/contexts/LocaleContext";
+import { SURAH_QUERY_OPTIONS } from "@/lib/surahQueryOptions";
 import { trpc } from "@/lib/trpc";
 import { getMushafPage, PAGE_COUNT, type PageSection } from "@shared/mushafPages";
 import type { SurahSummary } from "@shared/quran";
@@ -112,7 +113,7 @@ function PageSectionText({ section, summary, name, source, selectedAyah, isPlayi
 }) {
   const { t } = useLocale();
   const { surah, firstAyah, lastAyah } = section;
-  const query = trpc.quran.surah.useQuery({ surah, ...source }, { staleTime: Infinity, gcTime: Infinity });
+  const query = trpc.quran.surah.useQuery({ surah, ...source }, SURAH_QUERY_OPTIONS);
   const ayahs = (query.data?.ayahs ?? []).filter((ayah) => ayah.number >= firstAyah && ayah.number <= lastAyah);
 
   if (query.error) {

@@ -9,6 +9,7 @@
  */
 import { Volume2 } from "lucide-react";
 import type { QaidaArabicText } from "@shared/qaidaExercises";
+import { SURAH_QUERY_OPTIONS } from "@/lib/surahQueryOptions";
 import { trpc } from "@/lib/trpc";
 import { useLetterAudio } from "@/hooks/useLetterAudio";
 import { useLocale } from "@/contexts/LocaleContext";
@@ -20,7 +21,7 @@ export function QaidaQuranWordAudio({ subject }: { subject: QaidaArabicText }) {
   const location = quranWordLocation(subject);
   const surahQuery = trpc.quran.surah.useQuery(
     { surah: location?.surah ?? 1 },
-    { enabled: location !== null, staleTime: Infinity, gcTime: Infinity, retry: 1 },
+    { enabled: location !== null, retry: 1, ...SURAH_QUERY_OPTIONS },
   );
   const reference = qaidaQuranWordAudio(subject, surahQuery.data);
   if (!reference) return null;
