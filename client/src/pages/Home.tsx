@@ -49,6 +49,7 @@ import { BASMALA, MushafPage } from "@/components/MushafPage";
 import { SourceCredits } from "@/components/SourceCredits";
 import { VerseMedallion } from "@/components/VerseMedallion";
 import { loadReaderLayout, saveReaderLayout, type ReaderLayout } from "@/lib/readerLayout";
+import { SURAH_QUERY_OPTIONS } from "@/lib/surahQueryOptions";
 import { JUZ_STARTS } from "@shared/mushafPageData";
 import { juzOfAyah, PAGE_COUNT, pageOfAyah } from "@shared/mushafPages";
 import { LanguagePicker } from "@/components/LanguagePicker";
@@ -681,7 +682,7 @@ export default function Home() {
   };
   const surahQuery = trpc.quran.surah.useQuery(
     { surah: surahNumber, ...surahSource },
-    { enabled: quranIndex.isSuccess, staleTime: Infinity, gcTime: Infinity },
+    { enabled: quranIndex.isSuccess, ...SURAH_QUERY_OPTIONS },
   );
 
   const surahs = quranIndex.data?.surahs ?? [];
