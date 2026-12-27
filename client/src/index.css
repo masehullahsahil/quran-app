@@ -84,16 +84,16 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
 .practice-orbit small { font-size: 8px; transform: rotate(20deg); }
 .rail-practice p { margin: 0 0 3px; color: #2e423a; font-size: 12px; font-weight: 700; }
 .rail-practice span { color: #6f7d75; font-size: 10px; line-height: 1.3; }
-.rail-account { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 8px 0; border: 0; border-top: 1px solid #e2dccd; background: transparent; color: #32413a; cursor: pointer; text-align: left; }
-.rail-account > span:nth-child(2) { display: grid; gap: 1px; flex: 1; }
-.rail-account strong { font-size: 12px; font-weight: 700; }
+.rail-account { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 8px 0; border: 0; border-top: 1px solid #e2dccd; color: #32413a; text-align: left; }
+.rail-account > span:nth-child(2) { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.rail-account strong { overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .rail-account small { color: #75817a; font-size: 10px; }
 .avatar { display: grid; width: 28px; height: 28px; place-content: center; color: #fffdf8; background: #0f4a3c; border-radius: 50%; font-size: 11px; font-weight: 700; }
 
 .reading-desk { position: relative; min-width: 0; padding: 24px clamp(24px, 4vw, 64px) 32px; background: #f7f5ee; }
 .desk-header, .chapter-intro, .page-controls { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .desk-header { flex-wrap: wrap; margin-bottom: 44px; }
-.crumbs, .header-tools { display: flex; align-items: center; gap: 11px; }
+.crumbs, .header-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 11px; min-width: 0; }
 .crumb-separator { color: #b0aea6; }
 .chapter-picker { display: flex; align-items: center; gap: 3px; padding: 0; color: #4b5952; border: 0; background: transparent; cursor: pointer; font-size: 12px; font-weight: 600; }
 
@@ -786,7 +786,8 @@ button:focus-visible { outline: 2px solid #a87a3d; outline-offset: 3px; }
   .app-rail { display: none; }
   .reading-desk { padding: 20px 16px; }
   .desk-header { flex-wrap: wrap; gap: 8px; margin-bottom: 32px; }
-  .crumbs { flex-wrap: wrap; gap: 6px; }
+  .crumbs { gap: 6px; }
+  .header-tools { gap: 8px; }
   .quran-picker { max-width: 100%; padding: 5px 7px; }
   .quran-picker select { max-width: 140px; }
   .reciter-picker select { max-width: 116px; }

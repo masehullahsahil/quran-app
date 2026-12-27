@@ -53,6 +53,10 @@ jobs:
       - name: Smoke test production shell
         run: pnpm smoke:production
 
+      - name: Check the header at phone, tablet and desktop widths
+        # Uses the Chrome already on the runner and the build above.
+        run: pnpm check:header
+
       - name: Check deployed smoke-test script syntax
         # node --check only parses the script; it never runs it, so CI stays
         # independent of any live deployment or third-party service.

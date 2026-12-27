@@ -97,7 +97,7 @@ Learner recitation audio is **not stored by default**. It is archived to Forge s
 
 ## Sessions and headers
 
-Google ID tokens are accepted only after their issuer, audience, expiry and issue time are validated; an email is stored only when Google marks it verified. Session cookies are `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, and expire after 30 days. Sessions are stateless JWTs, so signing out clears the cookie but a copied token stays valid until it expires; rotating `JWT_SECRET` revokes every session. Baseline security headers are applied by Express and by `vercel.json`.
+Google ID tokens are accepted only after their issuer, audience, expiry and issue time are validated; an email is stored only when Google marks it verified. Session cookies are `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, and expire after 30 days. Sessions are stateless JWTs, so signing out clears the cookie but a copied token stays valid until it expires; rotating `JWT_SECRET` revokes every session. The server creates and signs the one-time OAuth `state` (`server/_core/oauthState.ts`); a sign-in started on a Vercel Preview returns through production's registered callback, which forwards it only to a signed `*.vercel.app` address. Baseline security headers are applied by Express and by `vercel.json`.
 
 ### Content-Security-Policy rollout
 

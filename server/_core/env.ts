@@ -14,6 +14,10 @@ export const ENV = {
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
   publicAppUrl: process.env.PUBLIC_APP_URL ?? "",
+  // Set by Vercel itself: which kind of deployment this is, and production's
+  // host name. A Preview signs in through production (see oauthState.ts).
+  vercelEnv: process.env.VERCEL_ENV ?? "",
+  vercelProductionHost: process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "",
   ownerEmail: process.env.OWNER_EMAIL ?? "",
   forgeApiUrl: process.env.BUILT_IN_FORGE_API_URL ?? "",
   forgeApiKey: process.env.BUILT_IN_FORGE_API_KEY ?? "",
