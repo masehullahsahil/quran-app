@@ -6,7 +6,7 @@ export const ENV = {
   appId: process.env.VITE_APP_ID ?? "",
   cookieSecret: process.env.JWT_SECRET ?? "",
   databaseUrl: process.env.DATABASE_URL ?? "",
-  ownerOpenId: process.env.OWNER_OPEN_ID ?? "",
+  ownerOpenId: process.env.OWNER_OPEN_ID?.trim() ?? "",
   isProduction: process.env.NODE_ENV === "production",
   // Google OAuth (replaces Manus OAuth). Client ID is public; the secret
   // stays server-side. PUBLIC_APP_URL is the canonical app origin used to
@@ -59,3 +59,6 @@ export const ENV = {
   muaalemLiveUrl: process.env.MUAALEM_LIVE_URL ?? "",
   muaalemLiveApiKey: process.env.MUAALEM_LIVE_API_KEY ?? "",
 };
+
+/** The one account that is made an admin, named by OWNER_OPEN_ID. */
+export const isOwner = (openId: string) => openId !== "" && openId === ENV.ownerOpenId;

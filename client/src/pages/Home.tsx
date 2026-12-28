@@ -89,6 +89,7 @@ import { findWordAudio } from "@/lib/wordAudio";
 import { quranWords } from "@/lib/quranWordMatch";
 import { useRecordingAudio } from "@/hooks/useRecordingAudio";
 import { HandsFreeTutor, type HandsFreeOption } from "@/components/HandsFreeTutor";
+import { ShadowMissing } from "@/shadow/ShadowMissing";
 import { tilawaShadowAllowed, useShadowTap } from "@/shadow/shadowTap";
 import { type MicrophoneDiagnostic, useContinuousTutorAudio, continuousAudioSupported, type FinalisedTurn, type InterimTurnAudio } from "@/hooks/useContinuousTutorAudio";
 import { useTutorPlaybackOrchestrator } from "@/hooks/useTutorPlaybackOrchestrator";
@@ -2754,6 +2755,12 @@ export default function Home() {
           arabic={activeVerse?.arabic ?? ""}
           fromWord={position.expectedWordIndex}
         /></Suspense>}
+        {!shadowTap && previewDiagnosticsOn() && <ShadowMissing
+          flag={import.meta.env.VITE_TILAWA_SHADOW}
+          viewer={me.data}
+          loading={me.isLoading}
+          failed={me.isError}
+        />}
         <SourceCredits />
       </main>
 
