@@ -370,9 +370,15 @@ export const HANDS_FREE_TIMING = {
   inputGraceMs: 500,
   /**
    * How long an open turn may carry exactly nothing — not a quiet room, no
-   * signal at all — before the microphone is asked for again, once.
+   * signal at all — before the microphone is asked for again.
    */
   flatInputMs: 2_500,
+  /**
+   * The same, on a microphone that has carried sound since it was last asked
+   * for. Some devices send exactly nothing while the room is quiet, so this
+   * leaves a learner time to think.
+   */
+  flatAgainMs: 10_000,
   /** How long to wait before telling the server again that the learner is back. */
   resumeRetryMs: 3_000,
   /** How long a trusted recording may take to start before it is given up on. */

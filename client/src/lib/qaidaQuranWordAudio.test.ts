@@ -31,6 +31,17 @@ describe("qaidaQuranWordAudio", () => {
     expect(ref?.wordIndex).toBe(4);
   });
 
+  it("does not count a pause mark as a word", () => {
+    const words = ["لَا", "رَيْبَ ۛ", "فِيهِ ۛ", "هُدًى"];
+    const content = surah112();
+    content.ayahs[0] = {
+      ...content.ayahs[0],
+      arabic: words.join(" "),
+      wordAudio: words.map((arabic, i) => ({ position: i + 1, arabic, url: `file-${i + 1}` })),
+    };
+    expect(qaidaQuranWordAudio(quranWord("هُدًى", "hudan", "112:1"), content)).toMatchObject({ wordIndex: 4, url: "file-4" });
+  });
+
   it("matches across spelling differences the comparison folds (hamzat al-wasl, marks)", () => {
     const ref = qaidaQuranWordAudio(quranWord("قُلْ", "qul", "112:1"), surah112());
     expect(ref?.wordIndex).toBe(1);

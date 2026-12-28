@@ -424,6 +424,7 @@ export const strings = {
   "handsfree.restart": "Start again",
   "handsfree.micDenied": "The microphone was not allowed, so use the record button below to practise.",
   "handsfree.micMissing": "No microphone was found, so use the record button below to practise.",
+  "handsfree.micSilent": "No sound is reaching the app from your microphone. Close any other app that is using it, or disconnect a headset, then press Carry on.",
   "handsfree.micUnsupported": "This browser cannot record, so use the record button below to practise.",
   "handsfree.vadUnsupported": "This browser cannot listen continuously, so use the record button below to practise.",
 

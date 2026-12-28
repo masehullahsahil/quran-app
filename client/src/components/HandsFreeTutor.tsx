@@ -68,6 +68,8 @@ export type HandsFreeTutorProps = {
   starting?: boolean;
   state: TutorAudioState;
   failure: MicrophoneFailure | null;
+  /** The lesson paused itself because the microphone sends no sound. */
+  cannotHear?: boolean;
   /** The teacher's current sentence, when they are saying one. */
   line: StringKey | null;
   /** False when that sentence was shown rather than spoken. */
@@ -160,6 +162,12 @@ export function HandsFreeTutor(props: HandsFreeTutorProps) {
         <p className="handsfree-fallback" role="status">
           {t(MICROPHONE_FAILURE_KEYS[props.failure])}
         </p>
+      )}
+
+      {/* The lesson paused itself. Without the reason it looks as if the
+          learner had pressed Pause, or was not reciting well enough. */}
+      {props.cannotHear && props.state === "paused" && (
+        <p className="handsfree-fallback" role="status">{t("handsfree.micSilent")}</p>
       )}
 
       {/* The server no longer has this lesson. Nothing advances on its own, no

@@ -172,6 +172,30 @@ describe("the staff-only shadow", () => {
   });
 });
 
+describe("marking a planted mistake", () => {
+  const change = (element: HTMLSelectElement | HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+
+  it("asks for the word instead of assuming the first, and scores the take once it is given", async () => {
+    await render(true);
+    workers[0].say(ready());
+    await change(container.querySelector("select")!, "planted");
+    expect(container.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("");
+    await opened();
+    workers[0].say(omitted("confirmed"));
+    await emit({ type: "turn-closed", turnId: "t1", submitted: true });
+    await emit({ type: "reviewed", turnId: "t1", following: reviewed });
+    workers[0].say({ type: "ended", turnId: "t1", audioMs: 1, computeMs: 1 });
+    expect(text()).toContain("Caught of 0 planted: Tilawa 0, tutor 0.");
+    expect(text()).toContain("1 planted take needs its word number below before it counts.");
+    await change(container.querySelector<HTMLInputElement>("li input[type=number]")!, "3");
+    expect(text()).toContain("Caught of 1 planted: Tilawa 1, tutor 0.");
+    expect(text()).not.toContain("needs its word number");
+  });
+});
+
 describe("letters and tajweed rules, for staff", () => {
   const sites = { makhraj: [1, 2, 3, 4], vowels: [1, 2, 3, 4], shaddah: [2, 3], madd: [4], ghunnah: [], qalqalah: [3], "heavy-light": [1, 2, 3, 4], maddIfStopped: [] };
   const heardAll: TilawaResponse = {

@@ -110,6 +110,7 @@ export const CRITICAL_STRING_KEYS = [
   "handsfree.stop",
   "handsfree.sessionLost",
   "handsfree.micDenied",
+  "handsfree.micSilent",
   "handsfree.vadUnsupported",
 
   // The Qaida course controls, which sit beside untranslated lesson text.

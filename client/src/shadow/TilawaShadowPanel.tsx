@@ -76,7 +76,7 @@ const AGREEMENT_TEXT = {
   "not-compared": "not compared",
 } as const;
 
-const planText = (plan: TakePlan | null) => (!plan ? "not marked" : plan.kind === "clean" ? "clean" : `${plan.rule ?? "word"} mistake at word ${plan.wordIndex}`);
+const planText = (plan: TakePlan | null) => (!plan ? "not marked" : plan.kind === "clean" ? "clean" : `${plan.rule ?? "word"} mistake at ${plan.wordIndex === null ? "a word not given" : `word ${plan.wordIndex}`}`);
 
 /** What Tilawa claimed about letters and rules. Null when it was not asked. */
 function rulesText({ rules }: ShadowRow): string | null {
@@ -131,7 +131,7 @@ function PlanPicker({ label, plan, rules, onChange }: {
           value={plan?.kind ?? ""}
           onChange={(event) => {
             const kind = event.target.value;
-            onChange(kind === "clean" ? { kind } : kind === "planted" ? { kind, wordIndex: 1 } : null);
+            onChange(kind === "clean" ? { kind } : kind === "planted" ? { kind, wordIndex: null } : null);
           }}
         >
           <option value="">not marked</option>
@@ -143,8 +143,9 @@ function PlanPicker({ label, plan, rules, onChange }: {
         <input
           type="number"
           min={1}
-          value={plan.wordIndex}
-          onChange={(event) => onChange({ ...plan, wordIndex: Math.max(1, Number(event.target.value) || 1) })}
+          placeholder="?"
+          value={plan.wordIndex ?? ""}
+          onChange={(event) => onChange({ ...plan, wordIndex: Math.max(0, Math.floor(Number(event.target.value))) || null })}
         />
       </label>}
       {rules && plan?.kind === "planted" && <label>{" "}in{" "}
@@ -232,6 +233,7 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
   }, [tutorOpen, tap]);
 
   const score = scoreTakes(state.rows);
+  const marked = score.clean + score.planted;
   return (
     <details className="tilawa-shadow" dir="ltr" lang="en">
       <summary>Tilawa shadow (staff only) · {state.status.kind} · {state.rows.length} turns</summary>
@@ -255,8 +257,9 @@ export default function TilawaShadowPanel(props: TilawaShadowPanelProps) {
       )}
       <PlanPicker label="Next take:" plan={state.nextPlan} rules={pronunciation} onChange={(plan) => controllerRef.current?.setNextPlan(plan)} />
       <p>
-        Marked takes: {score.clean + score.planted} of {PLANNED_TAKES}. False corrections on {score.clean} clean: Tilawa {score.tilawaFalse}, tutor {score.currentFalse}.
+        Marked takes: {marked < PLANNED_TAKES ? `${marked} of ${PLANNED_TAKES}` : `${marked} (${PLANNED_TAKES} needed)`}. False corrections on {score.clean} clean: Tilawa {score.tilawaFalse}, tutor {score.currentFalse}.
         {" "}Caught of {score.planted} planted: Tilawa {score.tilawaCaught}, tutor {score.currentCaught}.
+        {score.needsWord > 0 && ` ${score.needsWord} planted ${score.needsWord === 1 ? "take needs its" : "takes need their"} word number below before ${score.needsWord === 1 ? "it counts" : "they count"}.`}
         {score.passes !== null && <strong>{score.passes ? " Accuracy: pass." : " Accuracy: fail."}</strong>}
       </p>
       {state.rows.some((row) => row.rules) && <RuleTable engine="Tilawa" checks={RULES} rows={state.rows} />}

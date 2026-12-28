@@ -28,9 +28,10 @@ export type ShadowAgreement =
 
 /**
  * What staff said the take was, before looking at either answer. With a `rule`,
- * the word was said but one rule in it was broken on purpose.
+ * the word was said but one rule in it was broken on purpose. `wordIndex` is null
+ * until staff say which word: a guess would score a real catch as a miss.
  */
-export type TakePlan = { kind: "clean" } | { kind: "planted"; wordIndex: number; rule?: Rule };
+export type TakePlan = { kind: "clean" } | { kind: "planted"; wordIndex: number | null; rule?: Rule };
 
 export type ShadowRow = {
   turnId: string;
@@ -125,6 +126,8 @@ export type TakeScore = {
   currentFalse: number;
   tilawaCaught: number;
   currentCaught: number;
+  /** Planted takes left out because they do not say which word, or name one the ayah does not have. */
+  needsWord: number;
   /**
    * Null until there are enough marked takes of both kinds. Covers the two
    * accuracy bars only; whether a phone ran smoothly is for a person to say.
@@ -132,29 +135,36 @@ export type TakeScore = {
   passes: boolean | null;
 };
 
+/** The word a mistake was planted at. Null when it was not given or is not in the ayah. */
+export const plantedWord = ({ plan, totalWords }: Pick<ShadowRow, "plan" | "totalWords">): number | null => (
+  plan?.kind === "planted" && plan.wordIndex !== null && plan.wordIndex <= totalWords ? plan.wordIndex : null
+);
+
 /** A planted mistake counts as caught when the answer names that very word. */
 const names = (verdict: ShadowVerdict, wordIndex: number) =>
   (verdict.kind === "mistake" || verdict.kind === "unfinished") && verdict.wordIndex === wordIndex;
 
 export function scoreTakes(rows: readonly ShadowRow[]): TakeScore {
-  const score: TakeScore = { clean: 0, planted: 0, tilawaFalse: 0, currentFalse: 0, tilawaCaught: 0, currentCaught: 0, passes: null };
+  const score: TakeScore = { clean: 0, planted: 0, tilawaFalse: 0, currentFalse: 0, tilawaCaught: 0, currentCaught: 0, needsWord: 0, passes: null };
   for (const row of rows) {
     // A take only one side answered would credit or blame the other for nothing.
     if (!row.plan || agreement(row) === "not-compared") continue;
+    const wordIndex = plantedWord(row);
+    if (row.plan.kind === "planted" && wordIndex === null) { score.needsWord += 1; continue; }
     // Every word was said, so this says nothing about following words. `scoreRules` counts it.
     if (row.plan.kind === "planted" && row.plan.rule) continue;
-    if (row.plan.kind === "clean") {
+    if (wordIndex === null) {
       score.clean += 1;
       if (row.tilawa.kind === "mistake") score.tilawaFalse += 1;
       if (row.current.kind === "mistake") score.currentFalse += 1;
     } else {
       score.planted += 1;
-      if (names(row.tilawa, row.plan.wordIndex)) score.tilawaCaught += 1;
-      if (names(row.current, row.plan.wordIndex)) score.currentCaught += 1;
+      if (names(row.tilawa, wordIndex)) score.tilawaCaught += 1;
+      if (names(row.current, wordIndex)) score.currentCaught += 1;
     }
   }
   if (score.clean > 0 && score.planted > 0 && score.clean + score.planted >= PLANNED_TAKES) {
-    score.passes = score.tilawaFalse === 0 && score.tilawaCaught >= score.currentCaught;
+    score.passes = score.tilawaFalse === 0 && score.tilawaCaught > 0 && score.tilawaCaught >= score.currentCaught;
   }
   return score;
 }

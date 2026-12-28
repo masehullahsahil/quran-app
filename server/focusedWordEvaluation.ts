@@ -21,13 +21,17 @@ function isFocusedEquivalent(expectedArabic: string, heardArabic: string): boole
   return expectedHasFinalKasra && heard.endsWith("ي") && isSameArabicWord(expectedArabic, heard.slice(0, -1));
 }
 
-/** Whether the words are the target, once or repeated. A detached يا stays with its word. */
+/** The most words one Quran word is heard as: the five letters of كٓهيعٓصٓ, named. */
+const MAX_WORDS_HEARD = 5;
+
+/** Whether the words are the target, once or repeated. A detached يا stays with its word, and so do letter names. */
 function isOnlyTheTarget(expectedArabic: string, heardWords: string[]): boolean {
   let at = 0;
   while (at < heardWords.length) {
-    if (isFocusedEquivalent(expectedArabic, heardWords[at])) at += 1;
-    else if (at + 1 < heardWords.length && isFocusedEquivalent(expectedArabic, `${heardWords[at]} ${heardWords[at + 1]}`)) at += 2;
-    else return false;
+    let count = 1;
+    while (count <= MAX_WORDS_HEARD && !isFocusedEquivalent(expectedArabic, heardWords.slice(at, at + count).join(" "))) count += 1;
+    if (count > MAX_WORDS_HEARD) return false;
+    at += count;
   }
   return true;
 }

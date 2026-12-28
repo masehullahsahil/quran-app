@@ -200,26 +200,36 @@ describe("getSurahContent", () => {
     const content = await getSurahContent(1, 7);
 
     expect(content.ayahs[0].wordAudio).toEqual([
-      { position: 2, arabic: "second", url: "https://audio.qurancdn.com/wbw/001_002_002.mp3" },
-      { position: 3, arabic: "third", url: "https://audio.qurancdn.com/wbw/001_002_003.mp3" },
+      { position: 2, arabic: "second", url: "https://verses.quran.com/wbw/001_001_002.mp3" },
+      { position: 3, arabic: "third", url: "https://verses.quran.com/wbw/001_001_003.mp3" },
     ]);
     // Nothing claims to be word 1, because word 1 has no recording.
     expect(content.ayahs[0].wordAudio.some((word) => word.position === 1)).toBe(false);
   });
 
-  it("resolves word recordings against the word-audio CDN, not the ayah one", async () => {
+  it("plays the word that was named, not the one the source's shifted number points at", async () => {
+    // As Quran.com serves 2:10. Its numbers skip one at the pause mark after
+    // مَرَضًا, and the files do not: 008 is عَذَابٌ. Phone report, 26 Dec: the learner
+    // who left out وَلَهُمْ was taught عَذَابٌ.
+    const words: [string, string][] = [
+      ["فِى", "001"], ["قُلُوبِهِم", "002"], ["مَّرَضٌۭ", "003"], ["فَزَادَهُمُ", "004"], ["ٱللَّهُ", "005"], ["مَرَضًۭا ۖ", "006"],
+      ["وَلَهُمْ", "008"], ["عَذَابٌ", "009"], ["أَلِيمٌۢ", "010"], ["بِمَا", "011"], ["كَانُوا۟", "012"], ["يَكْذِبُونَ", "013"],
+    ];
     stubQuranApi({
-      words: [
-        { position: 1, char_type_name: "word", text_uthmani: "w", audio_url: "wbw/001_002_003.mp3" },
-      ],
+      versesPerPage: { 2: [[verse(2, 10)]] },
+      wordsPerPage: { 2: [[{
+        verse_key: "2:10",
+        words: words.map(([text_uthmani, file], index) => (
+          { position: index + 1, char_type_name: "word", text_uthmani, audio_url: `wbw/002_010_${file}.mp3` }
+        )),
+      }]] },
     });
-    const content = await getSurahContent(1, 7);
+    const [{ wordAudio }] = (await getSurahContent(2, 7)).ayahs;
 
-    // Two different asset stores: the ayah files live on verses.quran.com and
-    // the word files on audio.qurancdn.com. Reusing the ayah base here builds
-    // URLs that look right and 404.
-    expect(content.ayahs[0].wordAudio[0].url).toBe("https://audio.qurancdn.com/wbw/001_002_003.mp3");
-    expect(content.ayahs[0].audioUrl).toBe("https://verses.quran.com/Alafasy/mp3/001001.mp3");
+    expect(wordAudio[6]).toEqual({ position: 7, arabic: "وَلَهُمْ", url: "https://verses.quran.com/wbw/002_010_007.mp3" });
+    expect(wordAudio[7].url).toBe("https://verses.quran.com/wbw/002_010_008.mp3");
+    // 013 does not exist: the last word had no recording at all.
+    expect(wordAudio[11].url).toBe("https://verses.quran.com/wbw/002_010_012.mp3");
   });
 
   it("leaves an absolute word url alone", async () => {
@@ -310,8 +320,8 @@ describe("getSurahContent", () => {
         transliteration: "translit-1",
         audioUrl: "https://verses.quran.com/Alafasy/mp3/001001.mp3",
         wordAudio: [
-          { position: 1, arabic: "word-1-1", url: "https://audio.qurancdn.com/wbw/001_001_001.mp3" },
-          { position: 2, arabic: "word-1-2", url: "https://audio.qurancdn.com/wbw/001_001_002.mp3" },
+          { position: 1, arabic: "word-1-1", url: "https://verses.quran.com/wbw/001_001_001.mp3" },
+          { position: 2, arabic: "word-1-2", url: "https://verses.quran.com/wbw/001_001_002.mp3" },
         ],
       },
       {
@@ -322,8 +332,8 @@ describe("getSurahContent", () => {
         transliteration: "translit-2",
         audioUrl: "https://verses.quran.com/Alafasy/mp3/001002.mp3",
         wordAudio: [
-          { position: 1, arabic: "word-2-1", url: "https://audio.qurancdn.com/wbw/001_002_001.mp3" },
-          { position: 2, arabic: "word-2-2", url: "https://audio.qurancdn.com/wbw/001_002_002.mp3" },
+          { position: 1, arabic: "word-2-1", url: "https://verses.quran.com/wbw/001_002_001.mp3" },
+          { position: 2, arabic: "word-2-2", url: "https://verses.quran.com/wbw/001_002_002.mp3" },
         ],
       },
     ]);

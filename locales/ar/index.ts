@@ -215,6 +215,7 @@ export const strings: TranslatableStrings = {
   "handsfree.restart": "ابدأ من جديد",
   "handsfree.micDenied": "لم يُسمح باستعمال الميكروفون، فتمرّن بزرّ التسجيل أدناه.",
   "handsfree.micMissing": "لم يُعثر على ميكروفون، فتمرّن بزرّ التسجيل أدناه.",
+  "handsfree.micSilent": "لا يصل أي صوت من الميكروفون إلى التطبيق. أغلق أي تطبيق آخر يستخدمه، أو افصل سمّاعة الرأس، ثم اضغط «تابع».",
   "handsfree.micUnsupported": "لا يستطيع هذا المتصفّح التسجيل، فتمرّن بزرّ التسجيل أدناه.",
   "handsfree.vadUnsupported": "لا يستطيع هذا المتصفّح الاستماع المتواصل، فتمرّن بزرّ التسجيل أدناه.",
 

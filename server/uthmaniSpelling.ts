@@ -267,6 +267,30 @@ export function needsBothLams(uthmaniWord: string): boolean {
     cluster.letter === "ل" && clusters[at - 1]?.letter === "ٱ" && has(cluster, SHADDA) && has(cluster, DAGGER_ALIF));
 }
 
+/** The names a transcript may write for the letters that open some surahs. */
+const LETTER_NAMES: Readonly<Record<string, readonly string[]>> = {
+  ا: ["الف"], ح: ["حا", "حاء"], ر: ["را", "راء"], س: ["سين"], ص: ["صاد"], ط: ["طا", "طاء"], ع: ["عين"],
+  ق: ["قاف"], ك: ["كاف"], ل: ["لام"], م: ["ميم"], ن: ["نون"], ه: ["ها", "هاء"], ي: ["يا", "ياء"],
+};
+/** Every opening the Quran has. A closed list: no other word is ever recited as letter names. */
+const OPENINGS = new Set(["الم", "المص", "الر", "المر", "كهيعص", "طه", "طسم", "طس", "يس", "ص", "حم", "عسق", "ق", "ن"]);
+
+/**
+ * How an opening such as الٓمٓ sounds when written out: الف لام ميم. One entry
+ * per letter, each with the spellings of its name. Null for every other word.
+ *
+ * It must also be marked as letters are, with a madd or nothing, never a short
+ * vowel: أَلَمْ has the same letters as الٓمٓ and is an ordinary word.
+ */
+export function openingLetterNamesOf(uthmaniWord: string): readonly (readonly string[])[] | null {
+  const clusters = clustersOf(uthmaniWord);
+  if (clusters.some((cluster) => cluster.marks.replace(/[\u0653\u06D6-\u06DC]/g, "") !== "")) return null;
+  const letters = clusters.map((cluster) => foldLetter(cluster.letter));
+  const word = letters.join("");
+  if (!OPENINGS.has(word) || !(word === "طه" || uthmaniWord.includes("\u0653"))) return null;
+  return letters.map((letter) => LETTER_NAMES[letter]);
+}
+
 /**
  * The standard spellings of an Uthmani word, folded for comparison only.
  * Never rendered and never stored: canonical Quran text is shown as it is.

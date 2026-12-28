@@ -410,7 +410,7 @@ function NeuralVoiceDiagnosticBadge({ microphone, lesson, attempts }: {
       {mic ? (
         <div style={{ marginTop: 4 }}>
           Mic: {mic.track}, {mic.contextState ?? "no context"}
-          {mic.flatMs !== null && mic.flatMs >= 1_000 ? `, no signal ${Math.round(mic.flatMs / 1_000)}s` : ""}
+          {mic.flatMs !== null && mic.flatMs >= 1_000 ? `, no signal ${Math.round(mic.flatMs / 1_000)}s` : ""}{mic.carriedSound ? "" : ", no sound yet"}
           <br />Mic reopened: {mic.reopened}{mic.lastFault ? ` (${mic.lastFault})` : ""}
           <br />Turn: {mic.turn ?? "none"}, {mic.state}. Loudest {mic.peak.toFixed(3)}, needs {mic.needed.toFixed(3)}
         </div>
@@ -2542,6 +2542,7 @@ export default function Home() {
                   starting={handsFreeStarting}
                   state={continuous.state}
                   failure={continuous.failure}
+                  cannotHear={continuous.cannotHear}
                   line={playback.line}
                   lineSpoken={playback.lineSpoken}
                   level={continuous.level}

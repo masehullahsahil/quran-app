@@ -72,6 +72,34 @@ describe("the marked takes", () => {
     expect(scoreTakes(takes(planted({ tilawa: missing(2) }))).passes).toBe(false);
   });
 
+  /* Phone takes, 26 Dec: every skip was marked at word 1, so none was caught, and it said "pass". */
+  it("never passes when no planted mistake was caught", () => {
+    const missed = [...Array(12).fill(clean()), ...Array(8).fill(planted({ plan: { kind: "planted", wordIndex: 1 } }))];
+    expect(scoreTakes(missed)).toMatchObject({ planted: 8, tilawaCaught: 0, currentCaught: 0, passes: false });
+  });
+
+  it("does not score a planted take until it says which word, and that word is in the ayah", () => {
+    const at = (wordIndex: number | null) => planted({ plan: { kind: "planted", wordIndex } });
+    const score = scoreTakes([...Array(12).fill(clean()), ...Array(4).fill(at(null)), at(5)]);
+    expect(score).toMatchObject({ clean: 12, planted: 0, needsWord: 5, passes: null });
+    expect(scoreTakes([at(3)])).toMatchObject({ planted: 1, needsWord: 0, tilawaCaught: 1 });
+  });
+
+  it("scores the phone takes of 26 Dec as they happened: Tilawa 8 of 8, tutor 4 of 8", () => {
+    // Ayah, word left out, words in the ayah, and whether the tutor named it.
+    const skips: [number, number, number, boolean][] = [
+      [10, 7, 12, true], [11, 8, 11, true], [12, 5, 7, true], [13, 10, 19, false],
+      [14, 9, 16, true], [15, 3, 7, false], [16, 6, 11, false], [17, 14, 18, false],
+    ];
+    const taken = skips.map(([ayah, wordIndex, totalWords, named]) => planted({
+      surah: 2, ayah, totalWords, plan: { kind: "planted", wordIndex },
+      tilawa: missing(wordIndex), current: named ? missing(wordIndex) : completed,
+    }));
+    expect(scoreTakes([...Array(12).fill(clean()), ...taken])).toEqual({
+      clean: 12, planted: 8, tilawaFalse: 0, currentFalse: 0, tilawaCaught: 8, currentCaught: 4, needsWord: 0, passes: true,
+    });
+  });
+
   it("leaves out unmarked takes and those only one side answered", () => {
     expect(scoreTakes([row({}), clean({ tilawa: NO_VERDICT })])).toMatchObject({ clean: 0, planted: 0 });
   });

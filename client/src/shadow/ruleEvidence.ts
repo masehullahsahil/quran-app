@@ -7,7 +7,7 @@
  * or kaf, word 4" is as much as is kept.
  */
 import type { PronunciationErrorClass } from "@tilawa/core";
-import type { ShadowRow } from "./shadowComparison";
+import { plantedWord, type ShadowRow } from "./shadowComparison";
 
 export const RULES = ["makhraj", "vowels", "shaddah", "madd", "ghunnah", "qalqalah", "heavy-light"] as const;
 export type Rule = (typeof RULES)[number];
@@ -135,8 +135,10 @@ export type RuleScore = {
 export function scoreRules(rows: readonly ShadowRow[]): Record<Rule, RuleScore> {
   const scores = perRule((): RuleScore => ({ planted: 0, caught: 0, unsure: 0, cleanWords: 0, cleanFlagged: 0, wordsLater: [] }));
 
-  for (const { plan, rules } of rows) {
+  for (const row of rows) {
+    const { plan, rules } = row;
     if (!plan || !rules) continue;
+    const planted = plantedWord(row);
     // A confirmed note proves its word was reached, even when the word follower is behind or has lost its place.
     const reached = Math.max(rules.throughWord, ...rules.notes.filter((note) => note.state === "confirmed").map((note) => note.wordIndex));
     // A word nobody reached says nothing about the rule in it.
@@ -159,18 +161,18 @@ export function scoreRules(rows: readonly ShadowRow[]): Record<Rule, RuleScore> 
           if (notes(rule, wordIndex, "confirmed").length) scores[rule].cleanFlagged += 1;
         }
       }
-    } else if (plan.rule && recited(plan.wordIndex) && (
-      rules.sites[plan.rule].includes(plan.wordIndex)
+    } else if (plan.rule && planted !== null && recited(planted) && (
+      rules.sites[plan.rule].includes(planted)
       // Staff who plant a madd here are asked to stop on it, so take their word for it.
-      || (plan.rule === "madd" && rules.sites.maddIfStopped.includes(plan.wordIndex))
+      || (plan.rule === "madd" && rules.sites.maddIfStopped.includes(planted))
     )) {
       const score = scores[plan.rule];
-      const [note] = notes(plan.rule, plan.wordIndex, "confirmed");
+      const [note] = notes(plan.rule, planted, "confirmed");
       score.planted += 1;
       if (note) {
         score.caught += 1;
         score.wordsLater.push(note.wordsLater);
-      } else if (notes(plan.rule, plan.wordIndex, "uncertain").length) score.unsure += 1;
+      } else if (notes(plan.rule, planted, "uncertain").length) score.unsure += 1;
     }
   }
   return scores;

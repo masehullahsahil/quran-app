@@ -21,14 +21,20 @@ import type { Ayah, JuzSummary, QuranIndex, Reciter, SurahContent, SurahSummary,
 const AUDIO_CDN_BASE = "https://verses.quran.com/";
 
 /**
- * Word recordings come from a different host to the ayah recordings.
+ * Where word recordings are played from, and how they are numbered.
  *
- * `word.audio_url` is a relative asset — "wbw/001_001_001.mp3" — and the Quran
- * Foundation documentation resolves it against audio.qurancdn.com, not against
- * the verses host the ayah files use. They are two asset stores, and reusing
- * the ayah base here would build URLs that happen to look right and 404.
+ * The files are numbered by the word's place in the ayah. The `audio_url` the
+ * API gives is not: it counts pause marks too, so every word after one points at
+ * a later word's file. In 2:10 وَلَهُمْ is word 7 and its `audio_url` ends in 008,
+ * which is عَذَابٌ. That is 27,962 words in 2,705 ayahs. So the URL says that a
+ * recording exists, and the file is chosen by position.
+ *
+ * Checked on this host on 27 Dec 2026: each of the 6,236 ayahs has exactly as
+ * many files as words. Another host may be numbered differently, so check it
+ * the same way before changing this.
  */
-const WORD_AUDIO_CDN_BASE = "https://audio.qurancdn.com/";
+const WORD_AUDIO_CDN_BASE = "https://verses.quran.com/";
+const WORD_AUDIO_FILE = /(?:^|\/)wbw\/\d+_\d+_\d+\.mp3$/i;
 
 /**
  * The translation shown under each ayah is chosen by the reader from the list
@@ -477,8 +483,8 @@ export async function getQuranAyahContext(surah: number, ayah: number): Promise<
  *
  * Quran.com serves these on the verse objects themselves: asking for
  * `words=true` returns a `words` array per verse, each entry carrying its
- * `position`, its `text_uthmani`, and an `audio_url` relative to the same CDN
- * the ayah recordings come from.
+ * `position`, its `text_uthmani`, and an `audio_url` that shows whether the word
+ * was recorded, but not which file it is: see `WORD_AUDIO_CDN_BASE`.
  *
  * Fetched separately from the ayah text on purpose. The text request is the one
  * a reader cannot do without, and it is cached per translation; folding word
@@ -549,7 +555,7 @@ async function listWordAudioByVerseKey(surah: number): Promise<Record<string, Wo
           const url = word.audio_url?.trim();
           // No recording: the position is still spent, and nothing is emitted.
           if (!url) continue;
-          words.push({ position: canonicalPosition, arabic, url: absoluteWordAudioUrl(url) });
+          words.push({ position: canonicalPosition, arabic, url: wordAudioUrl(url, verse.verse_key, canonicalPosition) });
         }
         if (words.length) byVerseKey[verse.verse_key] = words;
       }
@@ -569,8 +575,12 @@ function absoluteAudioUrl(url: string): string {
   return /^https?:\/\//i.test(url) ? url : `${AUDIO_CDN_BASE}${url.replace(/^\/+/, "")}`;
 }
 
-/** The same rule for word recordings, against their own host. */
-export function absoluteWordAudioUrl(url: string): string {
+/** The recording of one word, by its place in the ayah. See `WORD_AUDIO_CDN_BASE`. */
+export function wordAudioUrl(url: string, verseKey: string, position: number): string {
+  if (WORD_AUDIO_FILE.test(url)) {
+    const name = [...verseKey.split(":"), position].map((part) => String(part).padStart(3, "0")).join("_");
+    return `${WORD_AUDIO_CDN_BASE}wbw/${name}.mp3`;
+  }
   return /^https?:\/\//i.test(url) ? url : `${WORD_AUDIO_CDN_BASE}${url.replace(/^\/+/, "")}`;
 }
 
